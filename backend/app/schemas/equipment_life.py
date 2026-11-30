@@ -84,6 +84,20 @@ class EquipmentLegacyLifeImportResult(BaseModel):
     sheet_sync_error: str | None = None
 
 
+class EquipmentLegacyLifeEditPayload(BaseModel):
+    event_date: date | None = None
+    description: str = Field(min_length=1, max_length=20000)
+    resources_required: str | None = Field(default=None, max_length=10000)
+    performed_by: str | None = Field(default=None, max_length=500)
+    observations: str | None = Field(default=None, max_length=20000)
+
+
+class EquipmentLegacyLifeEditResult(BaseModel):
+    record_id: int
+    sheet_sync_status: str
+    sheet_sync_error: str | None = None
+
+
 class PublicEquipmentLifeRecord(BaseModel):
     work_order_id: int
     ot_number: str

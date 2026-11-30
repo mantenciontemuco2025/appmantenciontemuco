@@ -25,6 +25,8 @@ from app.schemas.equipment_life import (
     EquipmentLifeBackfillResult,
     EquipmentLifeBackfillStatus,
     EquipmentLifeDetail,
+    EquipmentLegacyLifeEditPayload,
+    EquipmentLegacyLifeEditResult,
     EquipmentLegacyLifeImportPayload,
     EquipmentLegacyLifeImportResult,
     EquipmentLegacyLifeRecordView,
@@ -373,6 +375,67 @@ async def import_equipment_legacy_life(
         equipment_id=equipment_id,
         imported=len(to_add),
         duplicates=len(payload.rows) - len(to_add),
+        sheet_sync_status=sync_status,
+        sheet_sync_error=sync_error,
+    )
+
+
+@router.put(
+    "/{equipment_id}/legacy-records/{record_id}",
+    response_model=EquipmentLegacyLifeEditResult,
+)
+async def edit_equipment_legacy_life_record(
+    equipment_id: int,
+    record_id: int,
+    payload: EquipmentLegacyLifeEditPayload,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(admin_only),
+):
+    """Edit an imported historical entry and refresh its equipment life sheet."""
+    equipment = await db.get(Equipment, equipment_id)
+    if equipment is None:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado")
+    if equipment.merged_into_equipment_id is not None:
+        raise HTTPException(status_code=409, detail="Selecciona el equipo principal al que fue unificado.")
+    record = await db.scalar(
+        select(EquipmentLegacyLifeRecord).where(
+            EquipmentLegacyLifeRecord.id == record_id,
+            EquipmentLegacyLifeRecord.equipment_id == equipment_id,
+        )
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Registro antiguo no encontrado para este equipo.")
+
+    description = payload.description.strip()
+    if not description:
+        raise HTTPException(status_code=422, detail="La descripción del trabajo es obligatoria.")
+    record.event_date = payload.event_date
+    record.description = description
+    record.resources_required = (payload.resources_required or "").strip() or None
+    record.performed_by = (payload.performed_by or "").strip() or None
+    record.observations = (payload.observations or "").strip() or None
+    await db.commit()
+
+    sync_status = equipment.life_sheet_sync_status
+    sync_error = None
+    try:
+        synced = await sync_equipment_from_database(db, equipment_id)
+        if synced is None:
+            raise RuntimeError("No se pudo preparar la hoja de vida en Drive.")
+        equipment = await db.get(Equipment, equipment_id)
+        sync_status = equipment.life_sheet_sync_status
+        sync_error = equipment.life_sheet_sync_error
+    except Exception as exc:  # edited data stays safely saved for a later Drive retry
+        logger.exception("No se pudo sincronizar el historial antiguo editado del equipo %s", equipment_id)
+        equipment = await db.get(Equipment, equipment_id)
+        if equipment:
+            equipment.life_sheet_sync_status = "FAILED"
+            equipment.life_sheet_sync_error = str(exc)[:500]
+            await db.commit()
+            sync_status = "FAILED"
+            sync_error = equipment.life_sheet_sync_error
+    return EquipmentLegacyLifeEditResult(
+        record_id=record_id,
         sheet_sync_status=sync_status,
         sheet_sync_error=sync_error,
     )
