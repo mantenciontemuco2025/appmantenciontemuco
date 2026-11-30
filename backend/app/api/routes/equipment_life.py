@@ -25,6 +25,7 @@ from app.schemas.equipment_life import (
     EquipmentLifeBackfillResult,
     EquipmentLifeBackfillStatus,
     EquipmentLifeDetail,
+    EquipmentLegacyLifeCreateResult,
     EquipmentLegacyLifeDeleteResult,
     EquipmentLegacyLifeEditPayload,
     EquipmentLegacyLifeEditResult,
@@ -376,6 +377,68 @@ async def import_equipment_legacy_life(
         equipment_id=equipment_id,
         imported=len(to_add),
         duplicates=len(payload.rows) - len(to_add),
+        sheet_sync_status=sync_status,
+        sheet_sync_error=sync_error,
+    )
+
+
+@router.post(
+    "/{equipment_id}/legacy-records/manual",
+    response_model=EquipmentLegacyLifeCreateResult,
+)
+async def create_manual_equipment_legacy_life_record(
+    equipment_id: int,
+    payload: EquipmentLegacyLifeEditPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(admin_only),
+):
+    """Add one manually transcribed historical maintenance entry."""
+    equipment = await db.get(Equipment, equipment_id)
+    if equipment is None:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado")
+    if equipment.merged_into_equipment_id is not None:
+        raise HTTPException(status_code=409, detail="Selecciona el equipo principal al que fue unificado.")
+    description = payload.description.strip()
+    if not description:
+        raise HTTPException(status_code=422, detail="La descripción del trabajo es obligatoria.")
+
+    record = EquipmentLegacyLifeRecord(
+        equipment_id=equipment_id,
+        event_date=payload.event_date,
+        description=description,
+        resources_required=(payload.resources_required or "").strip() or None,
+        performed_by=(payload.performed_by or "").strip() or None,
+        observations=(payload.observations or "").strip() or None,
+        source_filename="Ingresado manualmente desde la app",
+        source_sheet="Registro manual",
+        source_row=1,
+        source_fingerprint=secrets.token_hex(32),
+        created_by_user_id=current_user.id,
+    )
+    db.add(record)
+    await db.commit()
+    await db.refresh(record)
+
+    sync_status = equipment.life_sheet_sync_status
+    sync_error = None
+    try:
+        synced = await sync_equipment_from_database(db, equipment_id)
+        if synced is None:
+            raise RuntimeError("No se pudo preparar la hoja de vida en Drive.")
+        equipment = await db.get(Equipment, equipment_id)
+        sync_status = equipment.life_sheet_sync_status
+        sync_error = equipment.life_sheet_sync_error
+    except Exception as exc:  # the record remains saved for a later Drive retry
+        logger.exception("No se pudo sincronizar el registro manual del equipo %s", equipment_id)
+        equipment = await db.get(Equipment, equipment_id)
+        if equipment:
+            equipment.life_sheet_sync_status = "FAILED"
+            equipment.life_sheet_sync_error = str(exc)[:500]
+            await db.commit()
+            sync_status = "FAILED"
+            sync_error = equipment.life_sheet_sync_error
+    return EquipmentLegacyLifeCreateResult(
+        record_id=record.id,
         sheet_sync_status=sync_status,
         sheet_sync_error=sync_error,
     )

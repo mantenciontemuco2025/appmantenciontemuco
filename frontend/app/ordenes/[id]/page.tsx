@@ -24,6 +24,7 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { LOTO_CONTROL_LABELS, LOTO_CONTROL_OPTIONS } from "@/lib/loto";
 import { usePlantAreaOptions } from "@/lib/use-plant-area-options";
 import { WorkOrderEvidencePanel } from "@/components/maintenance/work-order-evidence";
+import { RiskSelector } from "@/components/orders/risk-selector";
 import { HallazgoReviewPanel } from "@/components/orders/hallazgo-review-panel";
 import { HallazgoEditPanel } from "@/components/orders/hallazgo-edit-panel";
 import { MaterialCodePicker } from "@/components/orders/material-code-picker";
@@ -1029,7 +1030,7 @@ export default function OrdenDetailPage({ params }: { params: Promise<{ id: stri
               <InfoRow label="Solicitado por" value={wo.requested_by} />
               {editableInfoRow("Trabajo", "description", wo.description || wo.title, <textarea className="min-h-[70px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.description} onChange={(event) => setAdminEdit((current) => ({ ...current, description: event.target.value }))} />)}
               {editableInfoRow("Recursos requeridos", "resources_required", wo.resources_required, <textarea className="min-h-[60px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.resources_required} onChange={(event) => setAdminEdit((current) => ({ ...current, resources_required: event.target.value }))} />)}
-              {editableInfoRow("Riesgos", "risks", wo.risks, <textarea className="min-h-[60px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.risks} onChange={(event) => setAdminEdit((current) => ({ ...current, risks: event.target.value }))} />)}
+              {editableInfoRow("Riesgos", "risks", wo.risks, <RiskSelector value={adminEdit.risks} onChange={(value) => setAdminEdit((current) => ({ ...current, risks: value }))} label="Riesgos" />)}
               {editableInfoRow("Observaciones", "observations", wo.observations, <textarea className="min-h-[60px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.observations} onChange={(event) => setAdminEdit((current) => ({ ...current, observations: event.target.value }))} />)}
               <InfoRow label="N° vale" value={wo.voucher_number} />
               <InfoRow label="Fecha de vale" value={wo.voucher_date ? formatDateOnly(wo.voucher_date) : null} />
@@ -1312,7 +1313,7 @@ export default function OrdenDetailPage({ params }: { params: Promise<{ id: stri
                 <MaterialCodePicker value={adminEdit.material_codes} onChange={(value) => setAdminEdit((current) => ({ ...current, material_codes: value }))} />
                 <div className="grid gap-3 sm:grid-cols-3">
                   <label className="text-sm font-medium">Recursos<textarea className="mt-1 min-h-[70px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.resources_required} onChange={(event) => setAdminEdit((current) => ({ ...current, resources_required: event.target.value }))} /></label>
-                  <label className="text-sm font-medium">Riesgos<textarea className="mt-1 min-h-[70px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.risks} onChange={(event) => setAdminEdit((current) => ({ ...current, risks: event.target.value }))} /></label>
+                  <RiskSelector value={adminEdit.risks} onChange={(value) => setAdminEdit((current) => ({ ...current, risks: value }))} label="Riesgos" />
                   <label className="text-sm font-medium">Observaciones<textarea className="mt-1 min-h-[70px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm" value={adminEdit.observations} onChange={(event) => setAdminEdit((current) => ({ ...current, observations: event.target.value }))} /></label>
                 </div>
                 <Button type="button" onClick={() => void saveAdminEdit()} disabled={savingAdminEdit}>

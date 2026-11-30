@@ -7,6 +7,7 @@ import type { AreaNode, User } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { usePlantAreaOptions } from "@/lib/use-plant-area-options";
+import { RiskSelector } from "@/components/orders/risk-selector";
 
 type FormState = {
   original_ot_number: string;
@@ -186,7 +187,7 @@ export function HistoricalWorkOrderForm() {
 
       <div className="grid gap-4 md:grid-cols-4"><Field label="Folio"><Input value={form.folio} onChange={(e) => update("folio", e.target.value)} /></Field><Field label="N.º de vale"><Input value={form.voucher_number} onChange={(e) => update("voucher_number", e.target.value)} /></Field><Field label="Fecha de vale"><Input type="date" value={form.voucher_date} onChange={(e) => update("voucher_date", e.target.value)} /></Field><Field label="Códigos de materiales"><Input value={form.material_codes} onChange={(e) => update("material_codes", e.target.value)} placeholder="COD-001-COD-002" /></Field></div>
 
-      <div className="grid gap-4 md:grid-cols-3"><Field label="Responsable"><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={form.responsible_user_id} onChange={(e) => update("responsible_user_id", e.target.value)}><option value="">Seleccionar...</option>{workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.full_name}</option>)}</select></Field><Field label="Recursos"><textarea className="min-h-20 w-full rounded-md border bg-background p-3 text-sm" value={form.resources_required} onChange={(e) => update("resources_required", e.target.value)} /></Field><Field label="Riesgos"><textarea className="min-h-20 w-full rounded-md border bg-background p-3 text-sm" value={form.risks} onChange={(e) => update("risks", e.target.value)} /></Field></div>
+      <div className="grid gap-4 md:grid-cols-2"><Field label="Responsable"><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={form.responsible_user_id} onChange={(e) => update("responsible_user_id", e.target.value)}><option value="">Seleccionar...</option>{workers.map((worker) => <option key={worker.id} value={worker.id}>{worker.full_name}</option>)}</select></Field><Field label="Recursos"><textarea className="min-h-20 w-full rounded-md border bg-background p-3 text-sm" value={form.resources_required} onChange={(e) => update("resources_required", e.target.value)} /></Field><div className="md:col-span-2"><RiskSelector value={form.risks} onChange={(value) => update("risks", value)} label="Riesgos" /></div></div>
       <Field label="Observaciones"><textarea className="min-h-20 w-full rounded-md border bg-background p-3 text-sm" value={form.observations} onChange={(e) => update("observations", e.target.value)} /></Field>
       <div><p className="mb-2 text-sm font-medium">Participantes (opcional)</p><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{workers.map((worker) => <label key={worker.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.participant_user_ids.includes(String(worker.id))} onChange={() => toggleParticipant(String(worker.id))} />{worker.full_name}</label>)}</div></div>
 

@@ -17,6 +17,7 @@ import { todayDateInputValue } from "@/lib/utils";
 import { MAX_EVIDENCE_PHOTOS_PER_USER } from "@/lib/evidence";
 import { prepareEvidencePhoto } from "@/lib/prepare-evidence-photo";
 import { EquipmentQrScanner } from "@/components/orders/equipment-qr-scanner";
+import { RiskSelector } from "@/components/orders/risk-selector";
 
 interface WorkerOption {
   id: number;
@@ -405,7 +406,7 @@ export function OrderWizard() {
       voucher_date: isExternalWork ? (form.voucher_date || null) : null,
       material_codes: isExternalWork ? (form.material_codes.trim() || null) : null,
       estimated_time: isExternalWork ? (form.estimated_time.trim() || null) : null,
-      risks: isExternalWork ? (form.risks.trim() || null) : null,
+      risks: form.risks.trim() || null,
       observations: isExternalWork ? (form.observations.trim() || null) : null,
       is_planned: true,
       scheduled_date: form.scheduled_date || form.request_date || null,
@@ -863,15 +864,6 @@ export function OrderWizard() {
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1.5 block text-sm font-medium">Riesgos e identificación de peligros</label>
-                <textarea
-                  className="min-h-[90px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  value={form.risks}
-                  onChange={(event) => set("risks", event.target.value)}
-                  placeholder="Riesgos identificados..."
-                />
-              </div>
-              <div>
                 <label className="mb-1.5 block text-sm font-medium">Observaciones</label>
                 <textarea
                   className="min-h-[90px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -883,6 +875,8 @@ export function OrderWizard() {
             </div>
           </div>
         )}
+
+        <RiskSelector value={form.risks} onChange={(value) => set("risks", value)} />
 
         {isSupervisor || isExternalWork ? (
           <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">

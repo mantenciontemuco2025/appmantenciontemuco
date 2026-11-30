@@ -23,6 +23,7 @@ import { formatDurationLong, formatDateOnly, todayDateInputValue } from "@/lib/u
 import { LOTO_CONTROL_OPTIONS } from "@/lib/loto";
 import { WorkOrderEvidencePanel } from "@/components/maintenance/work-order-evidence";
 import { MaterialCodePicker } from "@/components/orders/material-code-picker";
+import { RiskSelector } from "@/components/orders/risk-selector";
 
 const inputCls =
   "w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
@@ -784,18 +785,7 @@ export default function MisOrdenDetailPage({ params }: { params: Promise<{ id: s
                   />
                 </div>
 
-                <div>
-                  <label className={labelCls}>Riesgos e identificación de peligros</label>
-                  <textarea
-                    className={`${inputCls} min-h-[60px]`}
-                    placeholder="Ej: Desenergizar equipo, uso de EPP..."
-                    value={form.risks}
-                    onChange={(e) => updateFormField("risks", e.target.value)}
-                  />
-                  <VoiceDictation
-                    onTranscript={(text) => appendDictation("risks", text)}
-                  />
-                </div>
+                <RiskSelector value={form.risks} onChange={(value) => updateFormField("risks", value)} />
 
                 <div>
                   <label className={labelCls}>Observaciones</label>

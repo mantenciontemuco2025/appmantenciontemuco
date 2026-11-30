@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import type { WorkOrderRecord } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { MaterialCodePicker } from "@/components/orders/material-code-picker";
+import { RiskSelector } from "@/components/orders/risk-selector";
 
 export function HallazgoEditPanel({
   wo,
@@ -120,9 +121,7 @@ export function HallazgoEditPanel({
                 <option value="NORMAL">Normal</option><option value="URGENT">Urgente</option><option value="EMERGENCY">Emergencia</option>
               </select>
             </label>
-            <label className="text-sm font-medium">Riesgos
-              <input className="mt-1 w-full rounded-md border bg-background px-3 py-2" value={risks} onChange={(e) => setRisks(e.target.value)} />
-            </label>
+            <RiskSelector value={risks} onChange={setRisks} label="Riesgos" />
             <label className="text-sm font-medium">Folio
               <input className="mt-1 w-full rounded-md border bg-background px-3 py-2" value={folio} onChange={(e) => setFolio(e.target.value)} />
             </label>
