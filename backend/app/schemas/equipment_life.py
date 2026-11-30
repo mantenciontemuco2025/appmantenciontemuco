@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class EquipmentLifeSummary(BaseModel):
@@ -10,6 +10,7 @@ class EquipmentLifeSummary(BaseModel):
     section_name: str | None = None
     plant_area_name: str | None = None
     work_order_count: int
+    legacy_record_count: int = 0
     life_sheet_file_id: str | None = None
     life_sheet_url: str | None = None
     life_sheet_sync_status: str
@@ -42,8 +43,45 @@ class EquipmentLifeRecord(BaseModel):
     maintenance_type: str
 
 
+class EquipmentLegacyLifeRecordView(BaseModel):
+    id: int
+    event_date: date | None = None
+    description: str
+    resources_required: str | None = None
+    performed_by: str | None = None
+    observations: str | None = None
+    source_filename: str
+    source_sheet: str
+    source_row: int
+
+
 class EquipmentLifeDetail(EquipmentLifeSummary):
     records: list[EquipmentLifeRecord]
+    legacy_records: list[EquipmentLegacyLifeRecordView] = []
+
+
+class EquipmentLegacyLifeImportRow(BaseModel):
+    event_date: date | None = None
+    description: str = Field(min_length=1, max_length=20000)
+    resources_required: str | None = Field(default=None, max_length=10000)
+    performed_by: str | None = Field(default=None, max_length=500)
+    observations: str | None = Field(default=None, max_length=20000)
+    source_sheet: str = Field(min_length=1, max_length=200)
+    source_row: int = Field(ge=1)
+    source_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class EquipmentLegacyLifeImportPayload(BaseModel):
+    source_filename: str = Field(min_length=1, max_length=1000)
+    rows: list[EquipmentLegacyLifeImportRow] = Field(min_length=1, max_length=1000)
+
+
+class EquipmentLegacyLifeImportResult(BaseModel):
+    equipment_id: int
+    imported: int
+    duplicates: int
+    sheet_sync_status: str
+    sheet_sync_error: str | None = None
 
 
 class PublicEquipmentLifeRecord(BaseModel):
@@ -68,6 +106,7 @@ class PublicEquipmentLifeDetail(BaseModel):
     plant_area_name: str | None = None
     life_sheet_url: str | None = None
     records: list[PublicEquipmentLifeRecord]
+    legacy_records: list[EquipmentLegacyLifeRecordView] = []
 
 
 class EquipmentLifeWorkOrderView(BaseModel):

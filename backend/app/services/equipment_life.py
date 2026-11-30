@@ -199,6 +199,8 @@ def _work_order_row(work_order) -> list[str]:
         or work_order.request_date
         or work_order.created_at
     )
+    if isinstance(event_date, datetime):
+        event_date = event_date.date()
     return [
         _date_text(event_date),
         description,
@@ -221,7 +223,27 @@ def _work_order_sort_key(work_order):
     )
     if isinstance(event_date, datetime):
         event_date = event_date.date()
-    return (event_date or date.min, work_order.ot_number or "")
+    return (event_date is None, event_date or date.max, work_order.ot_number or "")
+
+
+def _legacy_record_row(record) -> list[str]:
+    """Render an imported legacy entry in the shared Drive history table."""
+    return [
+        _date_text(getattr(record, "event_date", None)),
+        (getattr(record, "description", None) or "").strip(),
+        (getattr(record, "performed_by", None) or "").strip(),
+        "",
+        (getattr(record, "observations", None) or "").strip(),
+        "Histórico importado",
+        "Histórico antiguo",
+        (getattr(record, "resources_required", None) or "").strip(),
+        "",
+    ]
+
+
+def _legacy_record_sort_key(record):
+    event_date = getattr(record, "event_date", None)
+    return (event_date is None, event_date or date.max, str(getattr(record, "id", 0)))
 
 
 def sync_equipment_history(
@@ -232,6 +254,7 @@ def sync_equipment_history(
     plant_area_name: str | None,
     existing_file_id: str | None,
     work_orders: list,
+    legacy_records: list | None = None,
 ) -> dict:
     """Create/update one equipment file and rewrite its OT rows idempotently."""
     if not is_configured():
@@ -296,7 +319,14 @@ def sync_equipment_history(
     grid = sheet_properties.get("gridProperties", {})
     current_columns = int(grid.get("columnCount", 0))
     current_rows = int(grid.get("rowCount", 0))
-    rows = [_work_order_row(item) for item in sorted(work_orders, key=_work_order_sort_key)]
+    merged_rows = [
+        (_work_order_sort_key(item), 1, _work_order_row(item)) for item in work_orders
+    ] + [
+        (_legacy_record_sort_key(item), 0, _legacy_record_row(item))
+        for item in (legacy_records or [])
+    ]
+    merged_rows.sort(key=lambda item: (item[0], item[1]))
+    rows = [item[2] for item in merged_rows]
     required_rows = max(11, 10 + len(rows))
     requests = []
     if current_columns < 9:

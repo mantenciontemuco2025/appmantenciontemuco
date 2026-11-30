@@ -42,12 +42,12 @@ export default function PublicEquipmentLifePage({ params }: { params: Promise<{ 
             <div><h1 className="text-2xl font-bold sm:text-3xl">{detail.equipment_name}</h1><p className="mt-2 text-slate-600">{detail.plant_area_name || "Área sin especificar"}{detail.section_name ? ` · ${detail.section_name}` : ""}</p></div>
             {detail.life_sheet_url && <a className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50" href={detail.life_sheet_url} target="_blank" rel="noreferrer"><ExternalLink className="h-4 w-4" />Abrir hoja en Drive</a>}
           </div>
-          <div className="mt-5 rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600">Historial de trabajos: <strong className="text-slate-900">{detail.records.length}</strong> OT</div>
+          <div className="mt-5 rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-600">Historial: <strong className="text-slate-900">{detail.records.length}</strong> OT y <strong className="text-slate-900">{detail.legacy_records.length}</strong> registros antiguos</div>
         </section>
 
         <section className="rounded-2xl border bg-white p-5 shadow-sm sm:p-7">
           <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold"><FileText className="h-5 w-5 text-blue-600" />Historial de mantención</h2>
-          {detail.records.length ? <div className="space-y-3">{detail.records.map((record) => <article key={record.work_order_id} className="rounded-xl border p-4 sm:p-5">
+          {detail.records.length ? <div className="max-h-[620px] space-y-3 overflow-y-auto pr-2">{detail.records.map((record) => <article key={record.work_order_id} className="rounded-xl border p-4 sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-mono text-sm font-semibold text-blue-700">{record.ot_number}</span><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">{record.status}</span><span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs text-blue-800">{record.maintenance_type}</span></div><h3 className="mt-2 font-semibold">{record.title}</h3></div>
               <div className="text-sm text-slate-600">{dateLabel(record.event_date)}</div>
@@ -66,6 +66,14 @@ export default function PublicEquipmentLifePage({ params }: { params: Promise<{ 
             </div>
           </article>)}</div> : <p className="rounded-lg border border-dashed p-5 text-sm text-slate-600">Este equipo aún no tiene OT visibles en su hoja de vida.</p>}
         </section>
+        {detail.legacy_records.length > 0 && <section className="mt-5 rounded-2xl border bg-white p-5 shadow-sm sm:p-7">
+          <h2 className="mb-4 flex items-center gap-2 text-lg font-semibold"><FileText className="h-5 w-5 text-amber-600" />Historial antiguo importado</h2>
+          <div className="max-h-[520px] space-y-3 overflow-y-auto pr-2">{detail.legacy_records.map((record) => <article key={record.id} className="rounded-xl border p-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs text-amber-900">Registro histórico</span><h3 className="mt-2 whitespace-pre-wrap font-semibold">{record.description}</h3></div><div className="text-sm text-slate-600">{dateLabel(record.event_date)}</div></div>
+            <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2"><div><span className="text-xs text-slate-500">Realizado por</span><p className="whitespace-pre-wrap">{record.performed_by || "—"}</p></div><div><span className="text-xs text-slate-500">Repuestos e insumos</span><p className="whitespace-pre-wrap">{record.resources_required || "—"}</p></div></div>
+            {record.observations && <p className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm text-slate-700"><span className="font-medium">Observaciones: </span>{record.observations}</p>}
+          </article>)}</div>
+        </section>}
       </>}
       <footer className="mt-6 text-center text-xs text-slate-500">Enlace público de consulta. No permite modificar la información.</footer>
     </div>

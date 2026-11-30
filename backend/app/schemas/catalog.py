@@ -15,6 +15,7 @@ class AreaUpdate(BaseModel):
 class AreaResponse(BaseModel):
     id: int
     name: str
+    merged_into_area_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -96,6 +97,55 @@ class PlantAreaMergeHistoryResponse(BaseModel):
 
 
 class PlantAreaMergeRevertResponse(BaseModel):
+    merge_id: int
+    status: str
+
+
+class SectionMergeRequest(BaseModel):
+    source_section_ids: list[int] = Field(min_length=1, max_length=100)
+
+    @field_validator("source_section_ids")
+    @classmethod
+    def validate_source_ids(cls, value: list[int]) -> list[int]:
+        normalized = list(dict.fromkeys(value))
+        if any(item <= 0 for item in normalized):
+            raise ValueError("Las secciones seleccionadas no son válidas.")
+        return normalized
+
+
+class SectionMergeOption(BaseModel):
+    id: int
+    name: str
+    plant_area_id: int | None = None
+    plant_area_name: str | None = None
+    equipment_count: int = 0
+
+
+class SectionMergeResponse(BaseModel):
+    canonical_section_id: int
+    merged_section_ids: list[int]
+    equipment_moved: int
+    work_orders_moved: int
+    maintenance_records_moved: int
+    supervisor_assignments_moved: int
+
+
+class SectionMergeHistoryResponse(BaseModel):
+    id: int
+    canonical_section_id: int
+    canonical_section_name: str
+    source_section_ids: list[int]
+    source_section_names: list[str]
+    equipment_moved: int
+    work_orders_moved: int
+    maintenance_records_moved: int
+    supervisor_assignments_moved: int
+    status: str
+    created_at: datetime
+    reverted_at: datetime | None = None
+
+
+class SectionMergeRevertResponse(BaseModel):
     merge_id: int
     status: str
 

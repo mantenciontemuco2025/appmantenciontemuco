@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import secrets
+from pathlib import PurePath
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -14,6 +15,7 @@ from app.api.dependencies import get_current_user, require_roles
 from app.core.config import settings
 from app.db.session import async_session, get_db
 from app.models.equipment import Equipment
+from app.models.equipment_legacy_life import EquipmentLegacyLifeRecord
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.models.work_order_evidence import WorkOrderEvidence
@@ -23,6 +25,9 @@ from app.schemas.equipment_life import (
     EquipmentLifeBackfillResult,
     EquipmentLifeBackfillStatus,
     EquipmentLifeDetail,
+    EquipmentLegacyLifeImportPayload,
+    EquipmentLegacyLifeImportResult,
+    EquipmentLegacyLifeRecordView,
     EquipmentLifeEvidence,
     EquipmentLifeRecord,
     EquipmentLifeSummary,
@@ -67,13 +72,14 @@ def _performer_name(wo: WorkOrder) -> str | None:
     return wo.requested_by
 
 
-def _summary(equipment: Equipment, work_order_count: int) -> EquipmentLifeSummary:
+def _summary(equipment: Equipment, work_order_count: int, legacy_record_count: int = 0) -> EquipmentLifeSummary:
     return EquipmentLifeSummary(
         equipment_id=equipment.id,
         equipment_name=equipment.name,
         section_name=equipment.area.name if equipment.area else None,
         plant_area_name=equipment.plant_area.name if equipment.plant_area else None,
         work_order_count=work_order_count,
+        legacy_record_count=legacy_record_count,
         life_sheet_file_id=equipment.life_sheet_file_id,
         life_sheet_url=equipment.life_sheet_url,
         life_sheet_sync_status=equipment.life_sheet_sync_status,
@@ -174,16 +180,22 @@ async def sync_equipment_from_database(
         .where(WorkOrder.equipment_id == equipment_id)
     )
     work_orders = [wo for wo in result.scalars().all() if _eligible_work_order(wo, include_drafts)]
+    legacy_records = list((await db.scalars(
+        select(EquipmentLegacyLifeRecord)
+        .where(EquipmentLegacyLifeRecord.equipment_id == equipment_id)
+        .order_by(EquipmentLegacyLifeRecord.event_date, EquipmentLegacyLifeRecord.id)
+    )).all())
     # A merge rollback can leave an existing life sheet with no remaining
     # eligible OTs. Still rewrite that file with an empty history so stale
     # rows copied during the merge are removed. Avoid creating empty sheets.
-    if not work_orders and not equipment.life_sheet_file_id:
+    if not work_orders and not legacy_records and not equipment.life_sheet_file_id:
         return None
     # The Drive/Sheets rewrite can take seconds. The caller has already
     # flushed the OT changes, so do not keep a PostgreSQL connection checked
     # out while waiting on Google. The equipment fields remain available
     # after commit because the session uses expire_on_commit=False.
     await db.commit()
+    had_drive_sheet = bool(equipment.life_sheet_file_id)
     synced = await asyncio.to_thread(
         life_service.sync_equipment_history,
         equipment_id=equipment.id,
@@ -192,12 +204,30 @@ async def sync_equipment_from_database(
         plant_area_name=equipment.plant_area.name if equipment.plant_area else None,
         existing_file_id=equipment.life_sheet_file_id,
         work_orders=work_orders,
+        legacy_records=legacy_records,
     )
     equipment.life_sheet_file_id = synced["file_id"]
     equipment.life_sheet_url = synced["url"]
     equipment.life_sheet_sync_status = "SYNCED"
     equipment.life_sheet_sync_error = None
     equipment.life_sheet_synced_at = datetime.now(timezone.utc)
+    # Keep the public QR stable across OTs. If a QR was created before the
+    # first OT, enable Drive reading when its sheet is created.
+    needs_public_setup = not equipment.public_life_sheet_token
+    if needs_public_setup:
+        equipment.public_life_sheet_token = secrets.token_urlsafe(32)
+    if needs_public_setup or not had_drive_sheet:
+        try:
+            await asyncio.to_thread(
+                drive_service.enable_anyone_reader,
+                synced["file_id"],
+                synced["url"],
+            )
+        except Exception:  # noqa: BLE001 - QR availability must not block OT completion
+            logger.exception(
+                "No se pudo habilitar automáticamente el QR público del equipo %s",
+                equipment.id,
+            )
     return synced
 
 
@@ -207,9 +237,18 @@ async def list_equipment_life(
     _: User = Depends(get_current_user),
 ):
     equipment, orders_by_equipment = await _load_catalog_and_orders(db)
+    legacy_counts: dict[int, int] = {}
+    for equipment_id, count in (await db.execute(
+        select(EquipmentLegacyLifeRecord.equipment_id, func.count(EquipmentLegacyLifeRecord.id))
+        .group_by(EquipmentLegacyLifeRecord.equipment_id)
+    )).all():
+        legacy_counts[int(equipment_id)] = int(count)
     # Materialize the response data before releasing the connection. This
     # prevents response serialization from keeping a read transaction open.
-    response = [_summary(item, len(orders_by_equipment.get(item.id, []))) for item in equipment]
+    response = [
+        _summary(item, len(orders_by_equipment.get(item.id, [])), legacy_counts.get(item.id, 0))
+        for item in equipment
+    ]
     await db.commit()
     return response
 
@@ -253,14 +292,127 @@ async def get_equipment_life(
         .order_by(WorkOrder.execution_date, WorkOrder.ot_number)
     )
     work_orders = [wo for wo in result.scalars().all() if _eligible_work_order(wo)]
+    legacy_records = list((await db.scalars(
+        select(EquipmentLegacyLifeRecord)
+        .where(EquipmentLegacyLifeRecord.equipment_id == equipment_id)
+        .order_by(EquipmentLegacyLifeRecord.event_date, EquipmentLegacyLifeRecord.id)
+    )).all())
     response = EquipmentLifeDetail(
-        **_summary(equipment, len(work_orders)).model_dump(),
+        **_summary(equipment, len(work_orders), len(legacy_records)).model_dump(),
         records=_records(work_orders),
+        legacy_records=[EquipmentLegacyLifeRecordView.model_validate(item, from_attributes=True) for item in legacy_records],
     )
     # Release the read transaction before FastAPI serializes the potentially
     # large OT history response.
     await db.commit()
     return response
+
+
+@router.post("/{equipment_id}/legacy-import", response_model=EquipmentLegacyLifeImportResult)
+async def import_equipment_legacy_life(
+    equipment_id: int,
+    payload: EquipmentLegacyLifeImportPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(admin_only),
+):
+    """Import one reviewed workbook into one equipment's historical timeline."""
+    if len(payload.rows) > 1000:
+        raise HTTPException(status_code=413, detail="Importa hasta 1000 registros por equipo a la vez.")
+    equipment = await db.get(Equipment, equipment_id)
+    if equipment is None:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado")
+    if equipment.merged_into_equipment_id is not None:
+        raise HTTPException(status_code=409, detail="Selecciona el equipo principal al que fue unificado.")
+    safe_filename = PurePath(payload.source_filename.replace("\\", "/")).name[:255] or "historial-antiguo.xlsx"
+    if not payload.rows:
+        raise HTTPException(status_code=422, detail="No hay filas para importar.")
+    fingerprints = [row.source_fingerprint for row in payload.rows]
+    if len(fingerprints) != len(set(fingerprints)):
+        raise HTTPException(status_code=422, detail="El archivo contiene identificadores de fila repetidos.")
+    existing = set((await db.scalars(
+        select(EquipmentLegacyLifeRecord.source_fingerprint).where(
+            EquipmentLegacyLifeRecord.equipment_id == equipment_id,
+            EquipmentLegacyLifeRecord.source_fingerprint.in_(fingerprints),
+        )
+    )).all())
+    to_add = [row for row in payload.rows if row.source_fingerprint not in existing]
+    for row in to_add:
+        db.add(EquipmentLegacyLifeRecord(
+            equipment_id=equipment_id,
+            event_date=row.event_date,
+            description=row.description.strip(),
+            resources_required=(row.resources_required or "").strip() or None,
+            performed_by=(row.performed_by or "").strip() or None,
+            observations=(row.observations or "").strip() or None,
+            source_filename=safe_filename,
+            source_sheet=row.source_sheet[:200],
+            source_row=row.source_row,
+            source_fingerprint=row.source_fingerprint,
+            created_by_user_id=current_user.id,
+        ))
+    await db.commit()
+    sync_status = equipment.life_sheet_sync_status
+    sync_error = None
+    try:
+        synced = await sync_equipment_from_database(db, equipment_id)
+        if synced is None:
+            raise RuntimeError("No se pudo preparar la hoja de vida en Drive.")
+        equipment = await db.get(Equipment, equipment_id)
+        sync_status = equipment.life_sheet_sync_status
+        sync_error = equipment.life_sheet_sync_error
+    except Exception as exc:  # imported rows remain safely stored for a later Drive retry
+        logger.exception("No se pudo sincronizar el historial antiguo del equipo %s", equipment_id)
+        equipment = await db.get(Equipment, equipment_id)
+        if equipment:
+            equipment.life_sheet_sync_status = "FAILED"
+            equipment.life_sheet_sync_error = str(exc)[:500]
+            await db.commit()
+            sync_status = "FAILED"
+            sync_error = equipment.life_sheet_sync_error
+    return EquipmentLegacyLifeImportResult(
+        equipment_id=equipment_id,
+        imported=len(to_add),
+        duplicates=len(payload.rows) - len(to_add),
+        sheet_sync_status=sync_status,
+        sheet_sync_error=sync_error,
+    )
+
+
+@router.post("/{equipment_id}/sync")
+async def sync_one_equipment_life_sheet(
+    equipment_id: int,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(admin_only),
+):
+    """Create or refresh one equipment life sheet and its public QR link."""
+    equipment = await db.get(Equipment, equipment_id)
+    if equipment is None:
+        raise HTTPException(status_code=404, detail="Equipo no encontrado")
+    try:
+        synced = await sync_equipment_from_database(db, equipment_id)
+    except Exception as exc:  # noqa: BLE001 - report one-sheet failures without touching the rest
+        equipment = await db.get(Equipment, equipment_id)
+        if equipment is not None:
+            equipment.life_sheet_sync_status = "FAILED"
+            equipment.life_sheet_sync_error = str(exc)[:500]
+            await db.commit()
+        logger.exception("No se pudo crear la hoja de vida del equipo %s", equipment_id)
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo crear la hoja de vida. Revisa el error de sincronización del equipo.",
+        ) from exc
+    if synced is None:
+        raise HTTPException(
+            status_code=409,
+            detail="El equipo todavía no tiene una OT elegible para incluir en su hoja de vida.",
+        )
+    equipment = await db.get(Equipment, equipment_id)
+    await db.commit()
+    return {
+        "equipment_id": equipment_id,
+        "life_sheet_sync_status": equipment.life_sheet_sync_status,
+        "qr_ready": bool(equipment.public_life_sheet_token),
+    }
 
 
 @router.post("/{equipment_id}/public-link")
@@ -269,23 +421,21 @@ async def enable_equipment_life_public_link(
     db: AsyncSession = Depends(get_db),
     _: User = Depends(admin_only),
 ):
-    """Enable Drive reading and return an unguessable app link token."""
+    """Create a stable public app token, even before the first Drive sheet exists."""
     equipment = await db.get(Equipment, equipment_id)
     if equipment and equipment.merged_into_equipment_id is not None:
         equipment_id = equipment.merged_into_equipment_id
         equipment = await db.get(Equipment, equipment_id)
     if equipment is None:
         raise HTTPException(status_code=404, detail="Equipo no encontrado")
-    if not equipment.life_sheet_file_id:
-        raise HTTPException(
-            status_code=409,
-            detail="Este equipo todavía no tiene una hoja de vida sincronizada en Drive.",
-        )
-    file_id = equipment.life_sheet_file_id
-    sheet_url = equipment.life_sheet_url
     if not equipment.public_life_sheet_token:
         equipment.public_life_sheet_token = secrets.token_urlsafe(32)
     await db.commit()
+    if not equipment.life_sheet_file_id:
+        return {"token": equipment.public_life_sheet_token, "drive_url": None, "drive_ready": False}
+
+    file_id = equipment.life_sheet_file_id
+    sheet_url = equipment.life_sheet_url
     try:
         public_url = await asyncio.to_thread(
             drive_service.enable_anyone_reader,
@@ -298,7 +448,7 @@ async def enable_equipment_life_public_link(
             status_code=502,
             detail="Google Drive no permitió compartir esta hoja de vida. Revisa los permisos de la cuenta y de la carpeta.",
         ) from exc
-    return {"token": equipment.public_life_sheet_token, "drive_url": public_url}
+    return {"token": equipment.public_life_sheet_token, "drive_url": public_url, "drive_ready": True}
 
 
 async def _equipment_for_public_token(
@@ -340,6 +490,11 @@ async def get_public_equipment_life(
         .order_by(WorkOrder.execution_date, WorkOrder.ot_number)
     )
     work_orders = [wo for wo in result.scalars().all() if _eligible_work_order(wo)]
+    legacy_records = list((await db.scalars(
+        select(EquipmentLegacyLifeRecord)
+        .where(EquipmentLegacyLifeRecord.equipment_id == equipment.id)
+        .order_by(EquipmentLegacyLifeRecord.event_date, EquipmentLegacyLifeRecord.id)
+    )).all())
     records = [
         PublicEquipmentLifeRecord(
             work_order_id=record.work_order_id,
@@ -364,6 +519,7 @@ async def get_public_equipment_life(
         plant_area_name=equipment.plant_area.name if equipment.plant_area else None,
         life_sheet_url=equipment.life_sheet_url,
         records=records,
+        legacy_records=[EquipmentLegacyLifeRecordView.model_validate(item, from_attributes=True) for item in legacy_records],
     )
     await db.commit()
     return response
@@ -641,6 +797,14 @@ async def _run_equipment_life_backfill(
     equipment, orders_by_equipment = await _load_catalog_and_orders(
         db, include_drafts=payload.include_drafts
     )
+    legacy_by_equipment: dict[int, list[EquipmentLegacyLifeRecord]] = {item.id: [] for item in equipment}
+    legacy_result = await db.scalars(
+        select(EquipmentLegacyLifeRecord).order_by(
+            EquipmentLegacyLifeRecord.event_date, EquipmentLegacyLifeRecord.id
+        )
+    )
+    for legacy_record in legacy_result.all():
+        legacy_by_equipment.setdefault(legacy_record.equipment_id, []).append(legacy_record)
     all_orders_result = await db.execute(select(WorkOrder.equipment_id))
     without_equipment = sum(1 for (equipment_id,) in all_orders_result.all() if equipment_id is None)
     # Do not keep a PostgreSQL connection checked out while each Google Drive
@@ -664,7 +828,7 @@ async def _run_equipment_life_backfill(
         else:
             # A full refresh also upgrades every existing sheet's columns and
             # formatting, including sheets that were already synchronized.
-            needs_sync = bool(work_orders) or bool(item.life_sheet_file_id)
+            needs_sync = bool(work_orders) or bool(legacy_by_equipment.get(item.id)) or bool(item.life_sheet_file_id)
         if needs_sync:
             sync_targets.add(item.id)
 
@@ -711,6 +875,7 @@ async def _run_equipment_life_backfill(
                 plant_area_name=item.plant_area.name if item.plant_area else None,
                 existing_file_id=item.life_sheet_file_id,
                 work_orders=work_orders,
+                legacy_records=legacy_by_equipment.get(item.id, []),
             )
             item.life_sheet_file_id = result["file_id"]
             item.life_sheet_url = result["url"]

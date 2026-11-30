@@ -133,7 +133,9 @@ class User(Base):
 
     @property
     def plant_area_names(self) -> list[str]:
-        return [area.name for area in sorted(self.supervised_plant_areas or [], key=lambda item: item.name.casefold())]
+        # Keep names in the same order as ``plant_area_ids`` so clients can
+        # label any stale assignment that no longer exists in the hierarchy.
+        return [area.name for area in sorted(self.supervised_plant_areas or [], key=lambda item: item.id)]
 
     @property
     def excluded_section_ids(self) -> list[int]:

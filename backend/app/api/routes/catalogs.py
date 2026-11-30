@@ -16,12 +16,18 @@ from app.models.user import User, UserRole
 from app.models.area import Area
 from app.models.equipment import Equipment
 from app.models.equipment_merge import EquipmentMergeHistory
+from app.models.equipment_legacy_life import EquipmentLegacyLifeRecord
 from app.models.plant_area_merge import PlantAreaMergeHistory
+from app.models.section_merge import SectionMergeHistory
 from app.models.plant_area import PlantArea, plant_area_sections
 from app.models.maintenance import MaintenanceRecord
 from app.models.work_order import WorkOrder, WorkOrderStatus
 from app.models.preventive import PreventivePlan
-from app.models.supervisor_area import supervisor_areas, supervisor_plant_areas
+from app.models.supervisor_area import (
+    supervisor_areas,
+    supervisor_plant_areas,
+    supervisor_area_section_exclusions,
+)
 from app.schemas.catalog import (
     AreaCreate,
     AreaResponse,
@@ -36,6 +42,11 @@ from app.schemas.catalog import (
     PlantAreaMergeResponse,
     PlantAreaMergeHistoryResponse,
     PlantAreaMergeRevertResponse,
+    SectionMergeRequest,
+    SectionMergeOption,
+    SectionMergeResponse,
+    SectionMergeHistoryResponse,
+    SectionMergeRevertResponse,
     EquipmentCreate,
     EquipmentResponse,
     EquipmentUpdate,
@@ -177,7 +188,10 @@ async def _load_catalog_hierarchy(
         await db.execute(
             select(plant_area_sections.c.plant_area_id, Area.id, Area.name)
             .join(Area, Area.id == plant_area_sections.c.section_id)
-            .where(plant_area_sections.c.plant_area_id.in_(plant_ids))
+            .where(
+                plant_area_sections.c.plant_area_id.in_(plant_ids),
+                Area.merged_into_area_id.is_(None),
+            )
             .order_by(Area.name)
         )
     ).all()
@@ -463,6 +477,8 @@ async def link_existing_plant_area_section(
         raise HTTPException(status_code=404, detail="Área o sección no encontrada")
     if plant_area.merged_into_plant_area_id is not None:
         raise HTTPException(status_code=409, detail="Esta área fue unificada; administra sus secciones desde el área principal.")
+    if section.merged_into_area_id is not None:
+        raise HTTPException(status_code=409, detail="Esta sección fue unificada; selecciona la sección principal.")
     if plant_area.merged_into_plant_area_id is not None:
         raise HTTPException(status_code=409, detail="Esta área fue unificada; usa el área principal.")
     linked = await db.scalar(
@@ -531,6 +547,8 @@ async def unlink_plant_area_section(
     section = await db.get(Area, section_id)
     if plant_area is None or section is None:
         raise HTTPException(status_code=404, detail="Área o sección no encontrada")
+    if section.merged_into_area_id is not None:
+        raise HTTPException(status_code=409, detail="Esta sección fue unificada; administra la sección principal.")
     linked = await db.scalar(
         select(plant_area_sections.c.section_id).where(
             plant_area_sections.c.plant_area_id == plant_area_id,
@@ -1134,7 +1152,11 @@ async def get_catalog_tree(
     current_user: User = Depends(get_current_user),
 ):
     section_rows = (
-        await db.execute(select(Area.id, Area.name).order_by(Area.name))
+        await db.execute(
+            select(Area.id, Area.name)
+            .where(Area.merged_into_area_id.is_(None))
+            .order_by(Area.name)
+        )
     ).all()
     section_ids = {section_id for section_id, _ in section_rows}
     parents_by_section = await _section_parent_areas(db, section_ids)
@@ -1152,7 +1174,10 @@ async def get_catalog_tree(
                     Equipment.location,
                     Equipment.operational_status,
                 )
-                .where(Equipment.area_id.in_(section_ids))
+                .where(
+                    Equipment.area_id.in_(section_ids),
+                    Equipment.merged_into_equipment_id.is_(None),
+                )
                 .order_by(Equipment.name, Equipment.id)
             )
         ).all()
@@ -1183,6 +1208,324 @@ async def get_catalog_tree(
 
 
 # --------------------------------------------------------------------------
+# Reversible section unification
+# --------------------------------------------------------------------------
+@router.get("/section-merge-options", response_model=list[SectionMergeOption])
+async def list_section_merge_options(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(admin_only),
+):
+    rows = (await db.execute(
+        select(Area.id, Area.name, plant_area_sections.c.plant_area_id, PlantArea.name)
+        .outerjoin(plant_area_sections, plant_area_sections.c.section_id == Area.id)
+        .outerjoin(PlantArea, PlantArea.id == plant_area_sections.c.plant_area_id)
+        .where(Area.merged_into_area_id.is_(None))
+        .order_by(Area.name, PlantArea.name)
+    )).all()
+    counts = dict((await db.execute(
+        select(Equipment.area_id, func.count(Equipment.id))
+        .where(Equipment.merged_into_equipment_id.is_(None))
+        .group_by(Equipment.area_id)
+    )).all())
+    seen: set[int] = set()
+    result = []
+    for section_id, name, plant_area_id, plant_area_name in rows:
+        if section_id in seen:
+            continue
+        seen.add(section_id)
+        result.append(SectionMergeOption(
+            id=section_id, name=name, plant_area_id=plant_area_id,
+            plant_area_name=plant_area_name, equipment_count=int(counts.get(section_id, 0)),
+        ))
+    return result
+
+
+@router.post("/sections/{canonical_section_id}/merge", response_model=SectionMergeResponse)
+async def merge_sections(
+    canonical_section_id: int,
+    payload: SectionMergeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(admin_only),
+):
+    source_ids = payload.source_section_ids
+    if canonical_section_id in source_ids:
+        raise HTTPException(status_code=422, detail="La sección principal no puede estar entre las duplicadas.")
+    all_ids = [canonical_section_id, *source_ids]
+    rows = (await db.execute(
+        select(Area).where(Area.id.in_(all_ids)).order_by(Area.id).with_for_update()
+    )).scalars().all()
+    sections_by_id = {row.id: row for row in rows}
+    if len(sections_by_id) != len(set(all_ids)):
+        raise HTTPException(status_code=404, detail="Una o más secciones no existen.")
+    canonical = sections_by_id[canonical_section_id]
+    sources = [sections_by_id[item] for item in source_ids]
+    if canonical.merged_into_area_id is not None or any(item.merged_into_area_id is not None for item in sources):
+        raise HTTPException(status_code=409, detail="Una sección seleccionada ya fue unificada.")
+
+    active_merges = (await db.execute(
+        select(SectionMergeHistory).where(SectionMergeHistory.status == "ACTIVE")
+    )).scalars().all()
+    active_ids = {
+        int(section_id)
+        for merge in active_merges
+        for section_id in [merge.canonical_section_id, *(merge.source_section_ids or [])]
+    }
+    if active_ids.intersection(all_ids):
+        raise HTTPException(status_code=409, detail="Una sección ya participa en una unificación activa. Revierte esa unión primero.")
+
+    parent_rows = (await db.execute(
+        select(plant_area_sections.c.plant_area_id, plant_area_sections.c.section_id)
+        .where(plant_area_sections.c.section_id.in_(all_ids))
+        .order_by(plant_area_sections.c.plant_area_id, plant_area_sections.c.section_id)
+    )).all()
+    parent_ids_by_section = {item: set() for item in all_ids}
+    for parent_id, section_id in parent_rows:
+        parent_ids_by_section[section_id].add(parent_id)
+    canonical_parents = parent_ids_by_section[canonical_section_id]
+    if any(parent_ids_by_section[item] != canonical_parents for item in source_ids):
+        raise HTTPException(
+            status_code=409,
+            detail="Solo se pueden unificar secciones que pertenezcan exactamente a la misma área general. Las secciones sin área se pueden unificar entre sí.",
+        )
+
+    equipment_rows = (await db.execute(
+        select(Equipment.id, Equipment.area_id).where(Equipment.area_id.in_(source_ids)).order_by(Equipment.id)
+    )).all()
+    work_order_rows = (await db.execute(
+        select(WorkOrder.id, WorkOrder.area_id, WorkOrder.section_name)
+        .where(WorkOrder.area_id.in_(source_ids)).order_by(WorkOrder.id)
+    )).all()
+    maintenance_rows = (await db.execute(
+        select(MaintenanceRecord.id, MaintenanceRecord.area_id)
+        .where(MaintenanceRecord.area_id.in_(source_ids)).order_by(MaintenanceRecord.id)
+    )).all()
+    direct_user_rows = (await db.execute(
+        select(User.id, User.area_id).where(User.area_id.in_(source_ids)).order_by(User.id)
+    )).all()
+    supervisor_rows = (await db.execute(
+        select(supervisor_areas.c.supervisor_id, supervisor_areas.c.area_id)
+        .where(supervisor_areas.c.area_id.in_(all_ids))
+        .order_by(supervisor_areas.c.supervisor_id, supervisor_areas.c.area_id)
+    )).all()
+    exclusion_rows = (await db.execute(
+        select(supervisor_area_section_exclusions.c.supervisor_id, supervisor_area_section_exclusions.c.section_id)
+        .where(supervisor_area_section_exclusions.c.section_id.in_(all_ids))
+        .order_by(supervisor_area_section_exclusions.c.supervisor_id, supervisor_area_section_exclusions.c.section_id)
+    )).all()
+    snapshot = {
+        "canonical_name": canonical.name,
+        "sources": [{"id": item.id, "name": item.name} for item in sources],
+        "parent_links": [{"plant_area_id": row.plant_area_id, "section_id": row.section_id} for row in parent_rows],
+        "equipment": [{"id": row.id, "area_id": row.area_id} for row in equipment_rows],
+        "work_orders": [{"id": row.id, "area_id": row.area_id, "section_name": row.section_name} for row in work_order_rows],
+        "maintenance_records": [{"id": row.id, "area_id": row.area_id} for row in maintenance_rows],
+        "users": [{"id": row.id, "area_id": row.area_id} for row in direct_user_rows],
+        "supervisor_areas": [{"supervisor_id": row.supervisor_id, "area_id": row.area_id} for row in supervisor_rows],
+        "exclusions": [{"supervisor_id": row.supervisor_id, "section_id": row.section_id} for row in exclusion_rows],
+    }
+
+    async def move_records(model, record_rows):
+        ids = [row.id for row in record_rows]
+        if ids:
+            await db.execute(update(model).where(model.id.in_(ids)).values(area_id=canonical.id))
+
+    await move_records(Equipment, equipment_rows)
+    for source in sources:
+        await db.execute(
+            update(WorkOrder).where(WorkOrder.area_id == source.id).values(
+                area_id=canonical.id,
+                section_name=func.coalesce(WorkOrder.section_name, source.name),
+            )
+        )
+    await move_records(MaintenanceRecord, maintenance_rows)
+    await db.execute(update(User).where(User.area_id.in_(source_ids)).values(area_id=canonical.id))
+
+    existing_supervisor_pairs = {(row.supervisor_id, row.area_id) for row in supervisor_rows}
+    for row in supervisor_rows:
+        pair = (row.supervisor_id, canonical.id)
+        if row.area_id != canonical.id and pair not in existing_supervisor_pairs:
+            await db.execute(insert(supervisor_areas).values(supervisor_id=row.supervisor_id, area_id=canonical.id))
+    await db.execute(delete(supervisor_areas).where(supervisor_areas.c.area_id.in_(source_ids)))
+    existing_exclusions = {(row.supervisor_id, row.section_id) for row in exclusion_rows}
+    for row in exclusion_rows:
+        pair = (row.supervisor_id, canonical.id)
+        if row.section_id != canonical.id and pair not in existing_exclusions:
+            await db.execute(insert(supervisor_area_section_exclusions).values(supervisor_id=row.supervisor_id, section_id=canonical.id))
+    await db.execute(delete(supervisor_area_section_exclusions).where(
+        supervisor_area_section_exclusions.c.section_id.in_(source_ids)
+    ))
+
+    await db.execute(delete(plant_area_sections).where(plant_area_sections.c.section_id.in_(all_ids)))
+    if canonical_parents:
+        for parent_id in sorted(canonical_parents):
+            await db.execute(insert(plant_area_sections).values(plant_area_id=parent_id, section_id=canonical.id))
+    for source in sources:
+        source.merged_into_area_id = canonical.id
+
+    history = SectionMergeHistory(
+        canonical_section_id=canonical.id,
+        canonical_section_name=canonical.name,
+        source_section_ids=source_ids,
+        source_section_names=[item.name for item in sources],
+        equipment_moved=len(equipment_rows),
+        work_orders_moved=len(work_order_rows),
+        maintenance_records_moved=len(maintenance_rows),
+        supervisor_assignments_moved=len({row.supervisor_id for row in supervisor_rows if row.area_id != canonical.id}),
+        snapshot=snapshot,
+        created_by_user_id=current_user.id,
+    )
+    db.add(history)
+    await create_audit_log(
+        db, user_id=current_user.id, action="MERGE_SECTIONS", entity_type="Area",
+        entity_id=canonical.id,
+        previous_data={"merged_section_ids": source_ids, "names": [item.name for item in sources]},
+        new_data={
+            "canonical_section_id": canonical.id,
+            "equipment_moved": len(equipment_rows),
+            "work_orders_moved": len(work_order_rows),
+            "maintenance_records_moved": len(maintenance_rows),
+            "supervisor_assignments_moved": history.supervisor_assignments_moved,
+        },
+    )
+    await db.commit()
+    return SectionMergeResponse(
+        canonical_section_id=canonical.id,
+        merged_section_ids=source_ids,
+        equipment_moved=len(equipment_rows),
+        work_orders_moved=len(work_order_rows),
+        maintenance_records_moved=len(maintenance_rows),
+        supervisor_assignments_moved=history.supervisor_assignments_moved,
+    )
+
+
+@router.get("/section-merges", response_model=list[SectionMergeHistoryResponse])
+async def list_section_merges(
+    db: AsyncSession = Depends(get_db), current_user: User = Depends(admin_only),
+):
+    rows = (await db.execute(select(SectionMergeHistory).order_by(
+        SectionMergeHistory.created_at.desc(), SectionMergeHistory.id.desc()
+    ))).scalars().all()
+    return [SectionMergeHistoryResponse(
+        id=row.id, canonical_section_id=row.canonical_section_id,
+        canonical_section_name=row.canonical_section_name,
+        source_section_ids=row.source_section_ids, source_section_names=row.source_section_names,
+        equipment_moved=row.equipment_moved, work_orders_moved=row.work_orders_moved,
+        maintenance_records_moved=row.maintenance_records_moved,
+        supervisor_assignments_moved=row.supervisor_assignments_moved,
+        status=row.status, created_at=row.created_at, reverted_at=row.reverted_at,
+    ) for row in rows]
+
+
+@router.post("/section-merges/{merge_id}/revert", response_model=SectionMergeRevertResponse)
+async def revert_section_merge(
+    merge_id: int, db: AsyncSession = Depends(get_db), current_user: User = Depends(admin_only),
+):
+    merge = await db.scalar(select(SectionMergeHistory).where(
+        SectionMergeHistory.id == merge_id
+    ).with_for_update())
+    if merge is None:
+        raise HTTPException(status_code=404, detail="No se encontró el historial de unificación.")
+    if merge.status != "ACTIVE":
+        raise HTTPException(status_code=409, detail="Esta unificación ya fue revertida.")
+    snapshot = merge.snapshot or {}
+    source_ids = [int(item) for item in merge.source_section_ids or []]
+    all_ids = [merge.canonical_section_id, *source_ids]
+    sections = (await db.execute(select(Area).where(Area.id.in_(all_ids)).order_by(Area.id).with_for_update())).scalars().all()
+    section_by_id = {item.id: item for item in sections}
+    if len(section_by_id) != len(set(all_ids)):
+        raise HTTPException(status_code=409, detail="Falta una sección del registro original; no se revirtió ningún cambio.")
+    canonical = section_by_id[merge.canonical_section_id]
+    if canonical.merged_into_area_id is not None or canonical.name != snapshot["canonical_name"]:
+        raise HTTPException(status_code=409, detail="La sección principal cambió después de la unión; no se revirtió ningún cambio.")
+    if any(section_by_id[source_id].merged_into_area_id != canonical.id for source_id in source_ids):
+        raise HTTPException(status_code=409, detail="Los vínculos de secciones cambiaron; no se revirtió ningún cambio.")
+
+    async def ensure_moved(model, rows, field="area_id"):
+        ids = [int(row["id"]) for row in rows]
+        if ids:
+            present = set((await db.execute(select(model.id).where(
+                model.id.in_(ids), getattr(model, field) == canonical.id
+            ))).scalars().all())
+            if present != set(ids):
+                raise HTTPException(status_code=409, detail="Algunos registros cambiaron después de la unión; no se revirtió ningún cambio.")
+
+    await ensure_moved(Equipment, snapshot.get("equipment", []))
+    await ensure_moved(WorkOrder, snapshot.get("work_orders", []))
+    await ensure_moved(MaintenanceRecord, snapshot.get("maintenance_records", []))
+    await ensure_moved(User, snapshot.get("users", []))
+    for row in snapshot.get("work_orders", []):
+        current_name = await db.scalar(select(WorkOrder.section_name).where(WorkOrder.id == int(row["id"])))
+        source = section_by_id[int(row["area_id"])]
+        expected_name = row["section_name"] or source.name
+        if current_name != expected_name:
+            raise HTTPException(status_code=409, detail="Se modificó el nombre histórico de una OT; no se revirtió ningún cambio.")
+
+    expected_parents = {int(row["plant_area_id"]) for row in snapshot.get("parent_links", [])}
+    current_parents = set((await db.execute(select(plant_area_sections.c.plant_area_id).where(
+        plant_area_sections.c.section_id == canonical.id
+    ))).scalars().all())
+    source_parent_link = await db.scalar(select(plant_area_sections.c.plant_area_id).where(
+        plant_area_sections.c.section_id.in_(source_ids)
+    ).limit(1))
+    if current_parents != expected_parents or source_parent_link is not None:
+        raise HTTPException(status_code=409, detail="Se cambiaron los vínculos con áreas generales; no se revirtió ningún cambio.")
+
+    expected_scope = {(int(row["supervisor_id"]), int(row["area_id"])) for row in snapshot.get("supervisor_areas", [])}
+    expected_exclusions = {(int(row["supervisor_id"]), int(row["section_id"])) for row in snapshot.get("exclusions", [])}
+    current_scope_rows = (await db.execute(select(supervisor_areas.c.supervisor_id, supervisor_areas.c.area_id).where(
+        supervisor_areas.c.area_id.in_(all_ids)
+    ))).all()
+    current_exclusion_rows = (await db.execute(select(
+        supervisor_area_section_exclusions.c.supervisor_id,
+        supervisor_area_section_exclusions.c.section_id,
+    ).where(supervisor_area_section_exclusions.c.section_id.in_(all_ids)))).all()
+    mapped_scope = {(int(row.supervisor_id), merge.canonical_section_id) for row in current_scope_rows}
+    mapped_exclusions = {(int(row.supervisor_id), merge.canonical_section_id) for row in current_exclusion_rows}
+    after_scope = {(user_id, merge.canonical_section_id) for user_id, _ in expected_scope}
+    after_exclusions = {(user_id, merge.canonical_section_id) for user_id, _ in expected_exclusions}
+    if mapped_scope != after_scope or mapped_exclusions != after_exclusions:
+        raise HTTPException(status_code=409, detail="Se cambiaron los permisos de supervisores; no se revirtió ningún cambio.")
+
+    async def restore_ids(model, rows):
+        for row in rows:
+            await db.execute(update(model).where(model.id == int(row["id"])).values(area_id=int(row["area_id"])))
+    await restore_ids(Equipment, snapshot.get("equipment", []))
+    await restore_ids(WorkOrder, snapshot.get("work_orders", []))
+    for row in snapshot.get("work_orders", []):
+        await db.execute(update(WorkOrder).where(WorkOrder.id == int(row["id"])).values(section_name=row["section_name"]))
+    await restore_ids(MaintenanceRecord, snapshot.get("maintenance_records", []))
+    for row in snapshot.get("users", []):
+        await db.execute(update(User).where(User.id == int(row["id"])).values(area_id=int(row["area_id"])))
+    await db.execute(delete(supervisor_areas).where(supervisor_areas.c.area_id.in_(all_ids)))
+    for row in snapshot.get("supervisor_areas", []):
+        await db.execute(insert(supervisor_areas).values(supervisor_id=int(row["supervisor_id"]), area_id=int(row["area_id"])))
+    await db.execute(delete(supervisor_area_section_exclusions).where(
+        supervisor_area_section_exclusions.c.section_id.in_(all_ids)
+    ))
+    for row in snapshot.get("exclusions", []):
+        await db.execute(insert(supervisor_area_section_exclusions).values(
+            supervisor_id=int(row["supervisor_id"]), section_id=int(row["section_id"])
+        ))
+    await db.execute(delete(plant_area_sections).where(plant_area_sections.c.section_id.in_(all_ids)))
+    for row in snapshot.get("parent_links", []):
+        await db.execute(insert(plant_area_sections).values(
+            plant_area_id=int(row["plant_area_id"]), section_id=int(row["section_id"])
+        ))
+    for item in snapshot.get("sources", []):
+        section_by_id[int(item["id"])].merged_into_area_id = None
+    merge.status = "REVERTED"
+    merge.reverted_by_user_id = current_user.id
+    merge.reverted_at = datetime.now(timezone.utc)
+    await create_audit_log(
+        db, user_id=current_user.id, action="REVERT_SECTION_MERGE",
+        entity_type="SectionMergeHistory", entity_id=merge.id,
+        previous_data={"status": "ACTIVE", "canonical_section_id": canonical.id, "source_section_ids": source_ids},
+        new_data={"status": "REVERTED"},
+    )
+    await db.commit()
+    return SectionMergeRevertResponse(merge_id=merge.id, status=merge.status)
+
+
+# --------------------------------------------------------------------------
 # Areas
 # --------------------------------------------------------------------------
 @router.get("/areas", response_model=list[AreaResponse])
@@ -1190,7 +1533,9 @@ async def list_areas(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await db.execute(select(Area).order_by(Area.name))
+    result = await db.execute(
+        select(Area).where(Area.merged_into_area_id.is_(None)).order_by(Area.name)
+    )
     return result.scalars().all()
 
 
@@ -1227,6 +1572,8 @@ async def update_area(
     area = result.scalar_one_or_none()
     if area is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Área no encontrada")
+    if area.merged_into_area_id is not None:
+        raise HTTPException(status_code=409, detail="Esta sección fue unificada; edita la sección principal.")
     previous = {"name": area.name}
     if payload.name is not None:
         name = payload.name.strip()
@@ -1256,6 +1603,8 @@ async def delete_area(
     area = result.scalar_one_or_none()
     if area is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Área no encontrada")
+    if area.merged_into_area_id is not None:
+        raise HTTPException(status_code=409, detail="Esta sección fue unificada y se conserva como referencia histórica.")
     dependencies = [
         ("tipos de equipo", select(Equipment.id).where(Equipment.area_id == area_id)),
         ("órdenes de trabajo", select(WorkOrder.id).where(WorkOrder.area_id == area_id)),
@@ -1488,6 +1837,11 @@ async def merge_equipment_records(
             PreventivePlan.equipment_id.in_(source_ids)
         )
     )).all()
+    legacy_life_assignments = (await db.execute(
+        select(EquipmentLegacyLifeRecord.id, EquipmentLegacyLifeRecord.equipment_id).where(
+            EquipmentLegacyLifeRecord.equipment_id.in_(source_ids)
+        )
+    )).all()
     child_alias_assignments = (await db.execute(
         select(Equipment.id, Equipment.merged_into_equipment_id).where(
             Equipment.merged_into_equipment_id.in_(source_ids)
@@ -1505,6 +1859,7 @@ async def merge_equipment_records(
         "work_orders": [{"id": row.id, "equipment_id": row.equipment_id} for row in work_order_assignments],
         "maintenance_records": [{"id": row.id, "equipment_id": row.equipment_id} for row in maintenance_assignments],
         "preventive_plans": [{"id": row.id, "equipment_id": row.equipment_id} for row in preventive_assignments],
+        "equipment_legacy_life_records": [{"id": row.id, "equipment_id": row.equipment_id} for row in legacy_life_assignments],
         "child_aliases": [{"id": row.id, "merged_into_equipment_id": row.merged_into_equipment_id} for row in child_alias_assignments],
     }
 
@@ -1556,6 +1911,12 @@ async def merge_equipment_records(
         .values(equipment_id=canonical_equipment_id)
     )).rowcount
     plans_moved = len(preventive_assignments) if plans_moved is None or plans_moved < 0 else plans_moved
+    legacy_life_moved = (await db.execute(
+        update(EquipmentLegacyLifeRecord)
+        .where(EquipmentLegacyLifeRecord.equipment_id.in_(source_ids))
+        .values(equipment_id=canonical_equipment_id)
+    )).rowcount
+    legacy_life_moved = len(legacy_life_assignments) if legacy_life_moved is None or legacy_life_moved < 0 else legacy_life_moved
 
     # Flatten any older aliases so historical links resolve directly to the
     # surviving equipment if a canonical record is unified again later.
@@ -1709,6 +2070,7 @@ async def revert_equipment_merge(
     await restore_assignments(WorkOrder, snapshot.get("work_orders", []))
     await restore_assignments(MaintenanceRecord, snapshot.get("maintenance_records", []))
     await restore_assignments(PreventivePlan, snapshot.get("preventive_plans", []))
+    await restore_assignments(EquipmentLegacyLifeRecord, snapshot.get("equipment_legacy_life_records", []))
 
     child_aliases = snapshot.get("child_aliases", [])
     for alias_item in child_aliases:
@@ -1856,6 +2218,8 @@ async def create_equipment(
     area = await db.get(Area, payload.area_id)
     if area is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Área no válida")
+    if area.merged_into_area_id is not None:
+        raise HTTPException(status_code=409, detail="La sección fue unificada; selecciona la sección principal.")
     if (
         current_user.role == UserRole.SUPERVISOR
         and payload.area_id not in current_user.area_ids
@@ -1947,8 +2311,11 @@ async def update_equipment(
             raise HTTPException(status_code=400, detail="El nombre del tipo de equipo no puede estar vacío")
         equipment.name = name
     if payload.area_id is not None:
-        if await db.get(Area, payload.area_id) is None:
+        section = await db.get(Area, payload.area_id)
+        if section is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Área no válida")
+        if section.merged_into_area_id is not None:
+            raise HTTPException(status_code=409, detail="La sección fue unificada; selecciona la sección principal.")
         equipment.area_id = payload.area_id
     if payload.plant_area_id is not None:
         selected_plant_area = await db.get(PlantArea, payload.plant_area_id)

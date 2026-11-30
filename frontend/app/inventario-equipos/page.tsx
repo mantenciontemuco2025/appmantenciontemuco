@@ -65,6 +65,13 @@ type PlantAreaMergeHistory = {
   created_at: string;
   reverted_at: string | null;
 };
+type SectionMergeOption = { id: number; name: string; plant_area_id: number | null; plant_area_name: string | null; equipment_count: number };
+type SectionMergeHistory = {
+  id: number; canonical_section_id: number; canonical_section_name: string;
+  source_section_ids: number[]; source_section_names: string[];
+  equipment_moved: number; work_orders_moved: number; maintenance_records_moved: number;
+  supervisor_assignments_moved: number; status: string; created_at: string; reverted_at: string | null;
+};
 
 const fields: { key: keyof EquipmentInventory; label: string; type?: string; multiline?: boolean; adminOnly?: boolean }[] = [
   { key: "category", label: "Categoría" },
@@ -123,6 +130,13 @@ export default function EquipmentInventoryPage() {
   const [plantAreaCanonicalId, setPlantAreaCanonicalId] = useState("");
   const [plantAreaMergeSearch, setPlantAreaMergeSearch] = useState("");
   const [plantAreaSourceIds, setPlantAreaSourceIds] = useState<number[]>([]);
+  const [sectionMergeOpen, setSectionMergeOpen] = useState(false);
+  const [sectionMergeHistoryOpen, setSectionMergeHistoryOpen] = useState(false);
+  const [sectionMergeOptions, setSectionMergeOptions] = useState<SectionMergeOption[]>([]);
+  const [sectionMergeHistory, setSectionMergeHistory] = useState<SectionMergeHistory[]>([]);
+  const [sectionCanonicalId, setSectionCanonicalId] = useState("");
+  const [sectionMergeSearch, setSectionMergeSearch] = useState("");
+  const [sectionSourceIds, setSectionSourceIds] = useState<number[]>([]);
   const [catalogNameDraft, setCatalogNameDraft] = useState({ equipment_name: "", section_name: "", plant_area_name: "" });
   const [locationAreaId, setLocationAreaId] = useState("");
   const [locationSectionId, setLocationSectionId] = useState("");
@@ -206,6 +220,14 @@ export default function EquipmentInventoryPage() {
     return hierarchy.filter((area) => area.id !== Number(plantAreaCanonicalId)
       && (!query || area.name.toLocaleLowerCase("es").includes(query)));
   }, [hierarchy, plantAreaCanonicalId, plantAreaMergeSearch]);
+  const sectionCanonical = sectionMergeOptions.find((section) => section.id === Number(sectionCanonicalId)) ?? null;
+  const sectionMergeCandidates = useMemo(() => {
+    if (!sectionCanonical) return [];
+    const query = sectionMergeSearch.trim().toLocaleLowerCase("es");
+    return sectionMergeOptions.filter((section) => section.id !== sectionCanonical.id
+      && section.plant_area_id === sectionCanonical.plant_area_id
+      && (!query || `${section.name} ${section.plant_area_name || "sin área general"}`.toLocaleLowerCase("es").includes(query)));
+  }, [sectionMergeOptions, sectionCanonical, sectionMergeSearch]);
 
   function beginEdit(item: EquipmentInventory) {
     setDraft({ ...item, custom_attributes: item.custom_attributes || [] });
@@ -423,16 +445,85 @@ export default function EquipmentInventoryPage() {
     }
   }
 
+  async function loadSectionMergeOptions() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setSectionMergeOptions(await api.get<SectionMergeOption[]>("/api/catalogs/section-merge-options"));
+    } catch (error) {
+      setMessage({ error: true, text: error instanceof Error ? error.message : "No se pudieron cargar las secciones." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function mergeSelectedSections() {
+    if (!sectionCanonical || !sectionSourceIds.length) return;
+    const sources = sectionMergeOptions.filter((section) => sectionSourceIds.includes(section.id));
+    if (!window.confirm(`Se unificarán ${sources.length} sección(es) en “${sectionCanonical.name}”. Los equipos, OTs, mantenciones y permisos de supervisores pasarán a la sección principal. Las OTs conservarán el nombre histórico mostrado. La unión quedará en el historial y podrá revertirse mientras no se alteren los registros trasladados o permisos.
+
+Duplicadas: ${sources.map((section) => section.name).join(", ")}
+
+¿Continuar?`)) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await api.post<Omit<SectionMergeHistory, "id" | "status" | "created_at" | "reverted_at" | "canonical_section_name" | "source_section_names">>(
+        `/api/catalogs/sections/${sectionCanonical.id}/merge`, { source_section_ids: sectionSourceIds },
+      );
+      setSectionMergeOpen(false);
+      setSectionSourceIds([]);
+      await Promise.all([load(), loadHierarchy(), loadSectionMergeOptions()]);
+      if (sectionMergeHistoryOpen) await loadSectionMergeHistory();
+      setMessage({ error: false, text: `Secciones unificadas: ${result.equipment_moved} equipos, ${result.work_orders_moved} OTs, ${result.maintenance_records_moved} mantenciones y ${result.supervisor_assignments_moved} permisos de supervisores quedaron en “${sectionCanonical.name}”.` });
+    } catch (error) {
+      setMessage({ error: true, text: error instanceof Error ? error.message : "No se pudieron unificar las secciones." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadSectionMergeHistory() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setSectionMergeHistory(await api.get<SectionMergeHistory[]>("/api/catalogs/section-merges"));
+    } catch (error) {
+      setMessage({ error: true, text: error instanceof Error ? error.message : "No se pudo cargar el historial de secciones." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revertSectionMerge(item: SectionMergeHistory) {
+    if (!window.confirm(`Se restaurarán las secciones “${item.source_section_names.join(", ")}” y sus equipos, OTs, mantenciones y permisos al estado anterior. Los cambios nuevos que impidan una reversión segura harán que el sistema la bloquee sin modificar datos. ¿Revertir esta unificación?`)) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.post<{ merge_id: number; status: string }>(`/api/catalogs/section-merges/${item.id}/revert`, {});
+      await Promise.all([load(), loadHierarchy(), loadSectionMergeOptions(), loadSectionMergeHistory()]);
+      setMessage({ error: false, text: "Unificación de secciones revertida. Se restauraron sus equipos, OTs, mantenciones y permisos." });
+    } catch (error) {
+      setMessage({ error: true, text: error instanceof Error ? error.message : "No se pudo revertir la unificación." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (loading || !user) return <PageLoading message={loading ? "Validando sesión..." : "Redirigiendo..."} />;
 
   return (
     <Shell fullName={user.full_name} role={user.role} onLogout={logout}>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3"><span className="rounded-xl bg-blue-100 p-3 text-blue-700"><Boxes className="h-6 w-6" /></span><div><h1 className="text-2xl font-bold">Inventario de equipos</h1><p className="mt-1 text-sm text-muted-foreground">Características, ubicación y datos técnicos de los equipos registrados.</p></div></div>
-        <div className="flex flex-wrap gap-2">{isAdmin && !editing && <><Button variant="outline" onClick={() => { setPlantAreaCanonicalId(""); setPlantAreaSourceIds([]); setPlantAreaMergeSearch(""); setPlantAreaMergeOpen((open) => !open); }}><Combine className="mr-2 h-4 w-4" />Unificar áreas generales</Button><Button variant="outline" onClick={() => { const opening = !plantAreaMergeHistoryOpen; setPlantAreaMergeHistoryOpen(opening); if (opening) void loadPlantAreaMergeHistory(); }}><Boxes className="mr-2 h-4 w-4" />Historial de áreas</Button></>}{canEditInventory && selected && !editing && <>{isAdmin && <><Button variant="outline" onClick={openMerge}><Combine className="mr-2 h-4 w-4" />Unificar equipos</Button><Button variant="outline" onClick={() => { const opening = !mergeHistoryOpen; setMergeHistoryOpen(opening); if (opening) void loadMergeHistory(); }}><Boxes className="mr-2 h-4 w-4" />Historial de equipos</Button></>}<Button variant="outline" onClick={() => beginCatalogNamesEdit(selected)}><Pencil className="mr-2 h-4 w-4" />Editar nombres</Button><Button onClick={() => beginEdit(selected)}><Pencil className="mr-2 h-4 w-4" />Editar ficha</Button></>}</div>
+        <div className="flex flex-wrap gap-2">{isAdmin && !editing && <><Button variant="outline" onClick={() => { setSectionCanonicalId(""); setSectionSourceIds([]); setSectionMergeSearch(""); setSectionMergeOpen((open) => !open); if (!sectionMergeOptions.length) void loadSectionMergeOptions(); }}><Combine className="mr-2 h-4 w-4" />Unificar secciones</Button><Button variant="outline" onClick={() => { const opening = !sectionMergeHistoryOpen; setSectionMergeHistoryOpen(opening); if (opening) void loadSectionMergeHistory(); }}><Boxes className="mr-2 h-4 w-4" />Historial de secciones</Button><Button variant="outline" onClick={() => { setPlantAreaCanonicalId(""); setPlantAreaSourceIds([]); setPlantAreaMergeSearch(""); setPlantAreaMergeOpen((open) => !open); }}><Combine className="mr-2 h-4 w-4" />Unificar áreas generales</Button><Button variant="outline" onClick={() => { const opening = !plantAreaMergeHistoryOpen; setPlantAreaMergeHistoryOpen(opening); if (opening) void loadPlantAreaMergeHistory(); }}><Boxes className="mr-2 h-4 w-4" />Historial de áreas</Button></>}{canEditInventory && selected && !editing && <>{isAdmin && <><Button variant="outline" onClick={openMerge}><Combine className="mr-2 h-4 w-4" />Unificar equipos</Button><Button variant="outline" onClick={() => { const opening = !mergeHistoryOpen; setMergeHistoryOpen(opening); if (opening) void loadMergeHistory(); }}><Boxes className="mr-2 h-4 w-4" />Historial de equipos</Button></>}<Button variant="outline" onClick={() => beginCatalogNamesEdit(selected)}><Pencil className="mr-2 h-4 w-4" />Editar nombres</Button><Button onClick={() => beginEdit(selected)}><Pencil className="mr-2 h-4 w-4" />Editar ficha</Button></>}</div>
       </div>
 
       {message && <div className={`mb-4 rounded-lg border p-3 text-sm ${message.error ? "border-red-200 bg-red-50 text-red-800" : "border-green-200 bg-green-50 text-green-800"}`}>{message.text}</div>}
+
+      {sectionMergeHistoryOpen && isAdmin && <section className="mb-5 rounded-xl border bg-card p-4 shadow-sm sm:p-5"><div className="mb-3 flex items-center justify-between gap-3"><div><h2 className="font-semibold">Historial de unificaciones de secciones</h2><p className="text-sm text-muted-foreground">Las secciones originales se conservan para poder restaurar las relaciones y mantener el historial.</p></div><Button variant="outline" size="sm" onClick={() => void loadSectionMergeHistory()} disabled={busy}><Loader2 className={`mr-2 h-4 w-4 ${busy ? "animate-spin" : "hidden"}`} />Actualizar</Button></div>{sectionMergeHistory.length ? <div className="space-y-2">{sectionMergeHistory.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-3 rounded-lg border p-3"><div className="min-w-64 flex-1"><div className="font-medium">{item.source_section_names.join(", ")} → {item.canonical_section_name}</div><div className="mt-1 text-xs text-muted-foreground">{dateLabel(item.created_at)} · {item.equipment_moved} equipos · {item.work_orders_moved} OTs · {item.maintenance_records_moved} mantenciones · {item.supervisor_assignments_moved} permisos</div></div><span className={`rounded-full px-2 py-1 text-xs font-semibold ${item.status === "ACTIVE" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}`}>{item.status === "ACTIVE" ? "Unificada" : "Revertida"}</span>{item.status === "ACTIVE" && <Button variant="outline" size="sm" onClick={() => void revertSectionMerge(item)} disabled={busy}>Revertir</Button>}</div>)}</div> : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Todavía no hay unificaciones de secciones.</p>}</section>}
+
+      {sectionMergeOpen && isAdmin && <section className="mb-5 rounded-xl border border-amber-300 bg-amber-50/50 p-4 shadow-sm sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold">Unificar secciones</h2><p className="mt-1 text-sm text-muted-foreground">Selecciona la sección principal y las duplicadas. Solo se pueden unir secciones de la misma área general; las que no tienen área se pueden unificar entre sí. Los equipos, OTs, mantenciones y permisos se trasladan, conservando el nombre histórico de cada OT.</p></div><Button type="button" variant="ghost" size="icon" aria-label="Cerrar unificación de secciones" onClick={() => setSectionMergeOpen(false)} disabled={busy}><X className="h-4 w-4" /></Button></div><div className="mt-3 grid gap-3 md:grid-cols-2"><label className="text-sm font-medium">Sección principal<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={sectionCanonicalId} onChange={(event) => { setSectionCanonicalId(event.target.value); setSectionSourceIds([]); }}><option value="">Selecciona la sección que conservarás</option>{sectionMergeOptions.map((section) => <option key={section.id} value={section.id}>{section.name} · {section.plant_area_name || "Sin área general"} ({section.equipment_count} equipos)</option>)}</select></label><label className="text-sm font-medium">Buscar secciones duplicadas<input className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" placeholder="Nombre de sección..." value={sectionMergeSearch} onChange={(event) => setSectionMergeSearch(event.target.value)} disabled={!sectionCanonicalId} /></label></div><div className="mt-3 max-h-56 space-y-1 overflow-auto rounded-md border bg-background p-2">{sectionCanonical ? sectionMergeCandidates.map((section) => <label key={section.id} className="flex cursor-pointer items-start gap-3 rounded-md p-2 hover:bg-muted/50"><input className="mt-1" type="checkbox" checked={sectionSourceIds.includes(section.id)} onChange={(event) => setSectionSourceIds((current) => event.target.checked ? [...current, section.id] : current.filter((id) => id !== section.id))} /><span><span className="block font-medium">{section.name}</span><span className="text-xs text-muted-foreground">{section.plant_area_name || "Sin área general"} · {section.equipment_count} equipos</span></span></label>) : <p className="p-4 text-center text-sm text-muted-foreground">Selecciona primero la sección principal.</p>}{sectionCanonical && !sectionMergeCandidates.length && <p className="p-4 text-center text-sm text-muted-foreground">No hay otras secciones del mismo ámbito que coincidan con la búsqueda.</p>}</div><div className="mt-3 flex flex-wrap items-center gap-2"><Button onClick={() => void mergeSelectedSections()} disabled={busy || !sectionCanonicalId || !sectionSourceIds.length}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Combine className="mr-2 h-4 w-4" />}Unificar {sectionSourceIds.length || "secciones"}</Button><Button variant="outline" onClick={() => setSectionMergeOpen(false)} disabled={busy}>Cancelar</Button><span className="text-xs text-muted-foreground">Si los registros o permisos cambian después, el sistema protegerá la reversión.</span></div></section>}
 
       {mergeHistoryOpen && isAdmin && <section className="mb-5 rounded-xl border bg-card p-4 shadow-sm sm:p-5"><div className="mb-3 flex items-center justify-between gap-3"><div><h2 className="font-semibold">Historial de unificaciones</h2><p className="text-sm text-muted-foreground">Las uniones activas se pueden revertir desde aquí.</p></div><Button variant="outline" size="sm" onClick={() => void loadMergeHistory()} disabled={busy}><Loader2 className={`mr-2 h-4 w-4 ${busy ? "animate-spin" : "hidden"}`} />Actualizar</Button></div>{mergeHistory.length ? <div className="space-y-2">{mergeHistory.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-3 rounded-lg border p-3"><div className="min-w-64 flex-1"><div className="font-medium">{item.source_equipment_names.join(", ")} → {item.canonical_equipment_name}</div><div className="mt-1 text-xs text-muted-foreground">{dateLabel(item.created_at)} · {item.work_orders_moved} OT · {item.maintenance_records_moved} mantenciones · {item.preventive_plans_moved} preventivos · Drive: {item.life_sheet_sync_status === "SYNCED" ? "sincronizado" : item.life_sheet_sync_status === "FAILED" ? "error" : "pendiente"}</div></div><span className={`rounded-full px-2 py-1 text-xs font-semibold ${item.status === "ACTIVE" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}`}>{item.status === "ACTIVE" ? "Unificada" : "Revertida"}</span>{item.status === "ACTIVE" && <Button variant="outline" size="sm" onClick={() => void revertMerge(item)} disabled={busy}>Revertir</Button>}</div>)}</div> : <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Todavía no hay unificaciones registradas.</p>}</section>}
 

@@ -39,6 +39,19 @@ async def _validated_supervisor_scope(
     requested_plant_ids = list(dict.fromkeys(plant_area_ids or []))
     requested_exclusions = list(dict.fromkeys(excluded_section_ids or []))
     requested_legacy_ids = list(dict.fromkeys(legacy_section_ids or []))
+    if requested_plant_ids:
+        plant_alias_rows = (await db.execute(
+            select(PlantArea.id, PlantArea.merged_into_plant_area_id)
+            .where(PlantArea.id.in_(requested_plant_ids))
+        )).all()
+        plant_alias_by_id = {
+            area_id: canonical_id
+            for area_id, canonical_id in plant_alias_rows
+            if canonical_id is not None
+        }
+        requested_plant_ids = list(dict.fromkeys(
+            plant_alias_by_id.get(area_id, area_id) for area_id in requested_plant_ids
+        ))
     if not requested_plant_ids and not requested_legacy_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -62,11 +75,18 @@ async def _validated_supervisor_scope(
             )
         )
         linked_section_ids = {row[0] for row in links.all()}
-    if not set(requested_exclusions).issubset(linked_section_ids):
-        raise HTTPException(
-            status_code=400,
-            detail="Las secciones excluidas deben pertenecer a un área asignada.",
-        )
+    # An admin page can remain open while a section is unified elsewhere.
+    # Resolve stale source IDs to their canonical section, then discard any
+    # exclusion outside the selected plant areas: it is already out of scope
+    # and must not prevent unrelated user-permission edits from being saved.
+    requested_section_ids = list(dict.fromkeys(requested_legacy_ids + requested_exclusions))
+    aliases = (await db.execute(
+        select(Area.id, Area.merged_into_area_id).where(Area.id.in_(requested_section_ids))
+    )).all() if requested_section_ids else []
+    alias_by_id = {section_id: canonical_id for section_id, canonical_id in aliases if canonical_id is not None}
+    requested_legacy_ids = list(dict.fromkeys(alias_by_id.get(section_id, section_id) for section_id in requested_legacy_ids))
+    requested_exclusions = list(dict.fromkeys(alias_by_id.get(section_id, section_id) for section_id in requested_exclusions))
+    requested_exclusions = [section_id for section_id in requested_exclusions if section_id in linked_section_ids]
 
     section_result = await db.execute(
         select(Area).where(Area.id.in_(requested_legacy_ids + requested_exclusions))

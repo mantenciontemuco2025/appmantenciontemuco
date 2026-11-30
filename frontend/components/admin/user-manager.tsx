@@ -28,7 +28,9 @@ const WATER_ACCESS_OPTIONS = [
 
 type SupervisorScopePickerProps = {
   plantAreas: PlantAreaNode[];
+  plantAreaNames?: string[];
   unassignedSections: AreaNode[];
+  allSections: AreaNode[];
   plantAreaIds: string[];
   excludedSectionIds: string[];
   legacySectionIds: string[];
@@ -39,10 +41,24 @@ type SupervisorScopePickerProps = {
 };
 
 function SupervisorScopePicker({
-  plantAreas, unassignedSections, plantAreaIds, excludedSectionIds, legacySectionIds,
+  plantAreas, plantAreaNames = [], unassignedSections, allSections, plantAreaIds, excludedSectionIds, legacySectionIds,
   disabled, onTogglePlantArea, onToggleSectionExclusion, onToggleLegacySection,
 }: SupervisorScopePickerProps) {
-  const visibleAreas = plantAreas.filter((area) => area.is_active || plantAreaIds.includes(String(area.id)));
+  const visibleAreas = [
+    ...plantAreas.filter((area) => area.is_active || plantAreaIds.includes(String(area.id))),
+    ...plantAreaIds
+      .filter((id) => !plantAreas.some((area) => String(area.id) === id))
+      .map((id) => ({
+        id: Number(id),
+        name: plantAreaNames[plantAreaIds.indexOf(id)] || `Área asignada antigua (ID ${id})`,
+        is_active: false,
+        sections: [],
+      })),
+  ];
+  const unassignedIds = new Set(unassignedSections.map((section) => section.id));
+  const legacyLinkedSections = allSections.filter((section) =>
+    legacySectionIds.includes(String(section.id)) && !unassignedIds.has(section.id)
+  );
   return (
     <div className="space-y-3 rounded-md border p-3">
       <div>
@@ -90,6 +106,25 @@ function SupervisorScopePicker({
           <summary className="cursor-pointer text-sm font-medium">Secciones sin área general ({legacySectionIds.length} asignadas)</summary>
           <div className="mt-2 grid max-h-40 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
             {unassignedSections.map((section) => (
+              <label key={section.id} className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={legacySectionIds.includes(String(section.id))}
+                  disabled={disabled}
+                  onChange={() => onToggleLegacySection(section.id)}
+                />
+                <span className="truncate" title={section.name}>{section.name}</span>
+              </label>
+            ))}
+          </div>
+        </details>
+      )}
+      {!!legacyLinkedSections.length && (
+        <details>
+          <summary className="cursor-pointer text-sm font-medium">Secciones asignadas directamente que ahora pertenecen a un área ({legacyLinkedSections.length})</summary>
+          <p className="mt-1 text-xs text-muted-foreground">Estas asignaciones antiguas son independientes del permiso heredado del área. Desmárcalas aquí si quieres quitarlas por completo.</p>
+          <div className="mt-2 grid max-h-40 gap-1 overflow-y-auto rounded-md border p-2 sm:grid-cols-2">
+            {legacyLinkedSections.map((section) => (
               <label key={section.id} className="flex items-center gap-2 text-xs">
                 <input
                   type="checkbox"
@@ -359,7 +394,9 @@ export function UserManager() {
           {role === "SUPERVISOR" && (
             <SupervisorScopePicker
               plantAreas={plantAreas}
+              plantAreaNames={[]}
               unassignedSections={unassignedSections}
+              allSections={areas}
               plantAreaIds={plantAreaIds}
               excludedSectionIds={excludedSectionIds}
               legacySectionIds={legacySectionIds}
@@ -453,7 +490,9 @@ export function UserManager() {
           {editRole === "SUPERVISOR" && (
             <SupervisorScopePicker
               plantAreas={plantAreas}
+              plantAreaNames={editingUser?.plant_area_names || []}
               unassignedSections={unassignedSections}
+              allSections={areas}
               plantAreaIds={editPlantAreaIds}
               excludedSectionIds={editExcludedSectionIds}
               legacySectionIds={editLegacySectionIds}
@@ -539,6 +578,10 @@ export function UserManager() {
         <>
           <ul className="space-y-2">
             {filtered.map((u) => {
+              const assignedPlantAreaNames = u.plant_area_names || [];
+              const assignedLegacySectionNames = (u.legacy_section_ids || []).map((id) =>
+                areas.find((section) => section.id === id)?.name || `Sección ${id}`
+              );
               const roleBadge =
                 u.role === "ADMIN"
                   ? "bg-purple-100 text-purple-700 border-purple-200"
@@ -551,8 +594,10 @@ export function UserManager() {
                     <div className="font-medium truncate">{u.full_name}</div>
                     <div className="text-xs text-muted-foreground truncate">{u.email}</div>
                     {u.role === "SUPERVISOR" && (
-                      <div className="text-xs text-blue-700">
-                        Áreas asignadas: {u.area_names?.length ? u.area_names.join(", ") : "Sin asignar"}
+                      <div className="space-y-0.5 text-xs">
+                        <div className="text-blue-700">Áreas generales: {assignedPlantAreaNames.length ? assignedPlantAreaNames.join(", ") : "Ninguna"}</div>
+                        {!!assignedLegacySectionNames.length && <div className="text-amber-700">Secciones asignadas directamente: {assignedLegacySectionNames.join(", ")}</div>}
+                        {!assignedPlantAreaNames.length && !assignedLegacySectionNames.length && <div className="text-muted-foreground">Sin áreas o secciones asignadas</div>}
                       </div>
                     )}
                     {u.can_manage_equipment_inventory && (

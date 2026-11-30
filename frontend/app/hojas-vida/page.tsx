@@ -4,12 +4,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AlignmentType, BorderStyle, Document, Footer, Header, ImageRun, PageBreak, Packer, Paragraph, Table, TableCell, TableRow, VerticalAlign, WidthType } from "docx";
 import { Download, ExternalLink, FileSpreadsheet, FileText, Loader2, QrCode, RefreshCw, Search, X } from "lucide-react";
-import { QRCodeCanvas, QRCodeSVG } from "qrcode.react";
+import { QRCodeCanvas } from "qrcode.react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Shell } from "@/components/layout/shell";
 import { PageLoading } from "@/components/ui/page-loading";
 import { Button } from "@/components/ui/button";
+import { LegacyHistoryImport, type LegacyImportResult } from "@/components/equipment-life/legacy-history-import";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { EquipmentLifeBackfillAccepted, EquipmentLifeBackfillStatus, EquipmentLifeDetail, EquipmentLifeSummary } from "@/lib/types";
@@ -114,10 +115,13 @@ export default function EquipmentLifePage() {
   const [backfillMode, setBackfillMode] = useState<"all" | "failed" | null>(null);
   const [backfillStatus, setBackfillStatus] = useState<EquipmentLifeBackfillStatus | null>(null);
   const [message, setMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
-  const [qrEquipment, setQrEquipment] = useState<{ name: string; url: string } | null>(null);
+  const [qrEquipment, setQrEquipment] = useState<{ name: string; url: string; hasDriveSheet: boolean } | null>(null);
   const qrCanvasContainer = useRef<HTMLDivElement>(null);
   const [sharingQrEquipmentId, setSharingQrEquipmentId] = useState<number | null>(null);
+  const [syncingEquipmentId, setSyncingEquipmentId] = useState<number | null>(null);
+  const [legacyImportOpen, setLegacyImportOpen] = useState(false);
   const [qrDocumentArea, setQrDocumentArea] = useState("");
+  const [includeEquipmentWithoutRecords, setIncludeEquipmentWithoutRecords] = useState(false);
   const [qrDocumentProgress, setQrDocumentProgress] = useState<{ done: number; total: number; equipment: string } | null>(null);
 
   async function loadItems() {
@@ -146,6 +150,19 @@ export default function EquipmentLifePage() {
     } finally {
       setLoadingDetail(false);
     }
+  }
+
+  async function handleLegacyImported(result: LegacyImportResult) {
+    setLegacyImportOpen(false);
+    if (selected) await openDetail(selected);
+    await loadItems();
+    const driveStatus = result.sheet_sync_status === "SYNCED"
+      ? "La hoja de Drive también quedó actualizada."
+      : `Los datos quedaron guardados; la sincronización con Drive quedó pendiente${result.sheet_sync_error ? `: ${result.sheet_sync_error}` : "."}`;
+    setMessage({
+      kind: result.sheet_sync_status === "SYNCED" ? "success" : "error",
+      text: `Historial importado: ${result.imported} registros nuevos${result.duplicates ? `, ${result.duplicates} ya estaban cargados` : ""}. ${driveStatus}`,
+    });
   }
 
   async function getBackfillStatusWithRetry() {
@@ -285,17 +302,33 @@ export default function EquipmentLifePage() {
     link.click();
   }
 
-  async function openPublicQr(equipmentId: number, equipmentName: string) {
+  async function openPublicQr(equipmentId: number, equipmentName: string, hasDriveSheet: boolean) {
     setSharingQrEquipmentId(equipmentId);
     setMessage(null);
     try {
-      const result = await api.post<{ token: string; drive_url: string }>(`/api/equipment-life/${equipmentId}/public-link`, {});
+      const result = await api.post<{ token: string; drive_url: string | null; drive_ready: boolean }>(`/api/equipment-life/${equipmentId}/public-link`, {});
       const publicUrl = new URL(`/public/hojas-vida/${encodeURIComponent(result.token)}`, window.location.origin).toString();
-      setQrEquipment({ name: equipmentName, url: publicUrl });
+      setQrEquipment({ name: equipmentName, url: publicUrl, hasDriveSheet: result.drive_ready || hasDriveSheet });
     } catch (error) {
       setMessage({ kind: "error", text: error instanceof Error ? error.message : "No se pudo habilitar el acceso de lectura en Drive." });
     } finally {
       setSharingQrEquipmentId(null);
+    }
+  }
+
+  async function createEquipmentLifeSheet(item: EquipmentLifeSummary) {
+    setSyncingEquipmentId(item.equipment_id);
+    setMessage(null);
+    try {
+      const result = await api.post<{ qr_ready: boolean }>(`/api/equipment-life/${item.equipment_id}/sync`, {});
+      await loadItems();
+      setMessage({ kind: "success", text: result.qr_ready
+        ? `Se creó la hoja de vida de ${item.equipment_name}; su QR público ya está listo.`
+        : `Se creó la hoja de vida de ${item.equipment_name}. No se pudo habilitar automáticamente el QR; usa el botón QR para reintentarlo.` });
+    } catch (error) {
+      setMessage({ kind: "error", text: error instanceof Error ? error.message : `No se pudo crear la hoja de vida de ${item.equipment_name}.` });
+    } finally {
+      setSyncingEquipmentId(null);
     }
   }
 
@@ -304,11 +337,17 @@ export default function EquipmentLifePage() {
       const matchesArea = qrDocumentArea === UNASSIGNED_AREA_KEY
         ? !item.plant_area_name?.trim()
         : item.plant_area_name === qrDocumentArea;
-      return matchesArea && item.life_sheet_file_id && item.life_sheet_url;
+      const hasDriveSheet = Boolean(item.life_sheet_file_id && item.life_sheet_url);
+      const hasHistory = item.work_order_count + item.legacy_record_count > 0;
+      return matchesArea && (hasDriveSheet || (includeEquipmentWithoutRecords && !hasHistory));
     });
     if (!areaItems.length || !user || user.role !== "ADMIN") return;
     const areaLabel = qrDocumentArea === UNASSIGNED_AREA_KEY ? "Sin área" : qrDocumentArea;
-    if (!window.confirm(`Se preparará un Word para “${areaLabel}” con ${areaItems.length} equipos. Para que sus QR funcionen, se habilitará el acceso público de solo lectura a cada hoja de vida en Drive. ¿Continuar?`)) return;
+    const withoutRecordsCount = areaItems.filter((item) => item.work_order_count + item.legacy_record_count === 0).length;
+    const detail = includeEquipmentWithoutRecords
+      ? ` Se incluirán ${withoutRecordsCount} equipos sin registros; sus QR abrirán una ficha vacía hasta que se registre la primera OT.`
+      : " Solo se incluirán equipos con hoja de vida existente en Drive.";
+    if (!window.confirm(`Se preparará un Word para “${areaLabel}” con ${areaItems.length} equipos.${detail} En las hojas que ya existen se habilitará lectura pública de Drive. ¿Continuar?`)) return;
 
     setQrDocumentProgress({ done: 0, total: areaItems.length, equipment: areaItems[0].equipment_name });
     setMessage(null);
@@ -319,7 +358,7 @@ export default function EquipmentLifePage() {
         const item = areaItems[index];
         setQrDocumentProgress({ done: index, total: areaItems.length, equipment: item.equipment_name });
         try {
-          const result = await api.post<{ token: string; drive_url: string }>(`/api/equipment-life/${item.equipment_id}/public-link`, {});
+          const result = await api.post<{ token: string; drive_url: string | null; drive_ready: boolean }>(`/api/equipment-life/${item.equipment_id}/public-link`, {});
           const url = new URL(`/public/hojas-vida/${encodeURIComponent(result.token)}`, window.location.origin).toString();
           labels.push({ name: item.equipment_name, image: await createQrLabelImage(url, item.equipment_name) });
         } catch (error) {
@@ -388,19 +427,32 @@ export default function EquipmentLifePage() {
   }, [items, search]);
 
   const sections = useMemo(() => Array.from(new Set(items.filter((item) => item.work_order_count > 0 && item.section_name).map((item) => item.section_name as string))).sort((a, b) => a.localeCompare(b, "es")), [items]);
+  const qrDocumentEligibleItems = useMemo(
+    () => items.filter((item) => {
+      const hasDriveSheet = Boolean(item.life_sheet_file_id && item.life_sheet_url);
+      const hasHistory = item.work_order_count + item.legacy_record_count > 0;
+      return hasDriveSheet || (includeEquipmentWithoutRecords && !hasHistory);
+    }),
+    [items, includeEquipmentWithoutRecords],
+  );
   const qrDocumentAreas = useMemo(() => {
-    const assigned = Array.from(new Set(items.filter((item) => item.life_sheet_file_id && item.life_sheet_url && item.plant_area_name?.trim()).map((item) => item.plant_area_name as string))).sort((a, b) => a.localeCompare(b, "es"));
-    const hasUnassigned = items.some((item) => item.life_sheet_file_id && item.life_sheet_url && !item.plant_area_name?.trim());
+    const assigned = Array.from(new Set(qrDocumentEligibleItems.filter((item) => item.plant_area_name?.trim()).map((item) => item.plant_area_name as string))).sort((a, b) => a.localeCompare(b, "es"));
+    const hasUnassigned = qrDocumentEligibleItems.some((item) => !item.plant_area_name?.trim());
     return hasUnassigned ? [UNASSIGNED_AREA_KEY, ...assigned] : assigned;
-  }, [items]);
-  const qrDocumentEquipmentCount = items.filter((item) => {
+  }, [qrDocumentEligibleItems]);
+  const qrDocumentEquipmentCount = qrDocumentEligibleItems.filter((item) => {
     const matchesArea = qrDocumentArea === UNASSIGNED_AREA_KEY
       ? !item.plant_area_name?.trim()
       : item.plant_area_name === qrDocumentArea;
-    return matchesArea && item.life_sheet_file_id && item.life_sheet_url;
+    return matchesArea;
   }).length;
   const qrDocumentAreaLabel = qrDocumentArea === UNASSIGNED_AREA_KEY ? "Sin área" : qrDocumentArea;
-  const visibleItems = useMemo(() => filtered.filter((item) => (!onlyWithRecords || item.work_order_count > 0) && (!sectionFilter || item.section_name === sectionFilter)), [filtered, onlyWithRecords, sectionFilter]);
+  useEffect(() => {
+    if (qrDocumentArea && !qrDocumentAreas.includes(qrDocumentArea)) {
+      setQrDocumentArea(qrDocumentAreas[0] || "");
+    }
+  }, [qrDocumentArea, qrDocumentAreas]);
+  const visibleItems = useMemo(() => filtered.filter((item) => (!onlyWithRecords || item.work_order_count + item.legacy_record_count > 0) && (!sectionFilter || item.section_name === sectionFilter)), [filtered, onlyWithRecords, sectionFilter]);
 
   if (loading || !user) return <PageLoading message={loading ? "Validando sesión..." : "Redirigiendo..."} />;
 
@@ -413,7 +465,7 @@ export default function EquipmentLifePage() {
 
       {message && <div className={`mb-4 rounded-lg border p-3 text-sm ${message.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-green-200 bg-green-50 text-green-800"}`}>{message.text}</div>}
 
-      {user.role === "ADMIN" && <section className="mb-4 rounded-xl border bg-card p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><div className="min-w-64 flex-1"><h2 className="font-semibold">Imprimir códigos QR por área</h2><p className="mt-1 text-sm text-muted-foreground">Crea un Word por área, con cuatro etiquetas por página. Se incluyen equipos con hoja de vida en Drive.</p><label className="mt-3 block text-sm font-medium">Área general<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrDocumentArea} onChange={(event) => setQrDocumentArea(event.target.value)} disabled={!!qrDocumentProgress}><option value="">Selecciona un área</option>{qrDocumentAreas.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select></label></div><Button onClick={() => void downloadAreaQrDocument()} disabled={!qrDocumentArea || !qrDocumentEquipmentCount || !!qrDocumentProgress}><FileText className="mr-2 h-4 w-4" />{qrDocumentProgress ? `Preparando ${qrDocumentProgress.done}/${qrDocumentProgress.total}...` : `Descargar Word de ${qrDocumentAreaLabel || "área"}`}</Button></div>{qrDocumentArea && <p className="mt-2 text-xs text-muted-foreground">{qrDocumentEquipmentCount} equipos incluidos. El proceso habilita lectura pública de sus hojas de vida en Drive para que los QR puedan abrirlas.</p>}{qrDocumentProgress && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Preparando: {qrDocumentProgress.equipment}</span><span>{Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%` }} /></div></div>}</section>}
+      {user.role === "ADMIN" && <section className="mb-4 rounded-xl border bg-card p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><div className="min-w-64 flex-1"><h2 className="font-semibold">Imprimir códigos QR por área</h2><p className="mt-1 text-sm text-muted-foreground">Crea un Word por área, con cuatro etiquetas por página. Puedes incluir equipos sin registros.</p><label className="mt-3 block text-sm font-medium">Área general<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrDocumentArea} onChange={(event) => setQrDocumentArea(event.target.value)} disabled={!!qrDocumentProgress}><option value="">Selecciona un área</option>{qrDocumentAreas.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select></label><label className="mt-3 flex items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-4 w-4" checked={includeEquipmentWithoutRecords} onChange={(event) => setIncludeEquipmentWithoutRecords(event.target.checked)} disabled={!!qrDocumentProgress} />Incluir equipos sin registros</label></div><Button onClick={() => void downloadAreaQrDocument()} disabled={!qrDocumentArea || !qrDocumentEquipmentCount || !!qrDocumentProgress}><FileText className="mr-2 h-4 w-4" />{qrDocumentProgress ? `Preparando ${qrDocumentProgress.done}/${qrDocumentProgress.total}...` : `Descargar Word de ${qrDocumentAreaLabel || "área"}`}</Button></div>{qrDocumentArea && <p className="mt-2 text-xs text-muted-foreground">{qrDocumentEquipmentCount} equipos incluidos.{includeEquipmentWithoutRecords ? ` ${items.filter((item) => (qrDocumentArea === UNASSIGNED_AREA_KEY ? !item.plant_area_name?.trim() : item.plant_area_name === qrDocumentArea) && item.work_order_count + item.legacy_record_count === 0).length} sin registros; sus QR mostrarán una ficha vacía hasta la primera OT.` : ""} Las hojas que ya existen en Drive se habilitarán para lectura pública.</p>}{qrDocumentProgress && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Preparando: {qrDocumentProgress.equipment}</span><span>{Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%` }} /></div></div>}</section>}
 
       {backfilling && backfillStatus?.status === "running" && (() => {
         const percent = backfillStatus.sheets_total > 0 ? Math.min(100, Math.round((backfillStatus.sheets_processed / backfillStatus.sheets_total) * 100)) : 0;
@@ -427,17 +479,20 @@ export default function EquipmentLifePage() {
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
         <section className="rounded-xl border bg-card p-4">
           <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_180px]"><div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" /><input className="h-10 w-full rounded-md border bg-background pl-9 pr-3 text-sm" placeholder="Buscar equipo o sección..." value={search} onChange={(event) => setSearch(event.target.value)} /></div><select className="h-10 rounded-md border bg-background px-3 text-sm" value={sectionFilter} onChange={(event) => setSectionFilter(event.target.value)}><option value="">Secciones con registros</option>{sections.map((section) => <option key={section} value={section}>{section}</option>)}</select></div>
-          <label className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><input type="checkbox" checked={onlyWithRecords} onChange={(event) => setOnlyWithRecords(event.target.checked)} className="h-4 w-4 rounded border-input" />Solo equipos con registros ({items.filter((item) => item.work_order_count > 0).length})</label>
+          <label className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><input type="checkbox" checked={onlyWithRecords} onChange={(event) => setOnlyWithRecords(event.target.checked)} className="h-4 w-4 rounded border-input" />Solo equipos con registros ({items.filter((item) => item.work_order_count + item.legacy_record_count > 0).length})</label>
           {user.role === "ADMIN" && items.some((item) => item.life_sheet_sync_status === "FAILED") && <details className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900"><summary className="cursor-pointer font-medium">Ver errores de sincronización ({items.filter((item) => item.life_sheet_sync_status === "FAILED").length})</summary><ul className="mt-2 max-h-48 space-y-1 overflow-auto text-xs">{items.filter((item) => item.life_sheet_sync_status === "FAILED").map((item) => <li key={item.equipment_id}><strong>{item.equipment_name}:</strong> {item.life_sheet_sync_error || "El backend no entregó el detalle del error."}</li>)}</ul></details>}
-          {loadingData ? <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Cargando equipos...</div> : <div className="max-h-[650px] space-y-2 overflow-auto">{visibleItems.map((item) => <div key={item.equipment_id} className={`flex items-center gap-2 rounded-lg border p-3 transition-colors hover:border-primary ${selected?.equipment_id === item.equipment_id ? "border-primary bg-primary/5" : ""}`}><button type="button" onClick={() => void openDetail(item)} className="min-w-0 flex-1 text-left"><div className="truncate font-semibold">{item.equipment_name}</div><div className="mt-1 text-xs text-muted-foreground">{item.section_name || "Sin sección"}{item.plant_area_name ? ` · ${item.plant_area_name}` : ""}</div><div className="mt-2 flex items-center justify-between text-xs"><span>{item.work_order_count} OT registradas</span><span className={item.life_sheet_sync_status === "SYNCED" ? "text-green-700" : item.life_sheet_sync_status === "FAILED" ? "text-red-700" : "text-amber-700"}>{statusLabel(item.life_sheet_sync_status)}</span></div></button>{user.role === "ADMIN" && item.life_sheet_url && <button type="button" onClick={() => void openPublicQr(item.equipment_id, item.equipment_name)} disabled={sharingQrEquipmentId === item.equipment_id} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50" aria-label={`Habilitar y descargar QR de ${item.equipment_name}`} title="Habilitar acceso público y descargar QR">{sharingQrEquipmentId === item.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}</button>}</div>)}{!visibleItems.length && <p className="py-8 text-sm text-muted-foreground">No hay equipos que coincidan con los filtros.</p>}</div>}
+          {loadingData ? <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Cargando equipos...</div> : <div className="max-h-[650px] space-y-2 overflow-auto">{visibleItems.map((item) => <div key={item.equipment_id} className={`flex items-center gap-2 rounded-lg border p-3 transition-colors hover:border-primary ${selected?.equipment_id === item.equipment_id ? "border-primary bg-primary/5" : ""}`}><button type="button" onClick={() => void openDetail(item)} className="min-w-0 flex-1 text-left"><div className="truncate font-semibold">{item.equipment_name}</div><div className="mt-1 text-xs text-muted-foreground">{item.section_name || "Sin sección"}{item.plant_area_name ? ` · ${item.plant_area_name}` : ""}</div><div className="mt-2 flex items-center justify-between text-xs"><span>{item.work_order_count} OT · {item.legacy_record_count} históricos</span><span className={item.life_sheet_sync_status === "SYNCED" ? "text-green-700" : item.life_sheet_sync_status === "FAILED" ? "text-red-700" : "text-amber-700"}>{statusLabel(item.life_sheet_sync_status)}</span></div></button>{user.role === "ADMIN" && item.work_order_count > 0 && !item.life_sheet_url && <button type="button" onClick={() => void createEquipmentLifeSheet(item)} disabled={syncingEquipmentId === item.equipment_id} className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-50" aria-label={`Crear hoja de vida y QR de ${item.equipment_name}`} title="Crear hoja de vida y QR">{syncingEquipmentId === item.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}Crear hoja + QR</button>}{user.role === "ADMIN" && <button type="button" onClick={() => void openPublicQr(item.equipment_id, item.equipment_name, Boolean(item.life_sheet_url))} disabled={sharingQrEquipmentId === item.equipment_id} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50" aria-label={`Crear o descargar QR de ${item.equipment_name}`} title={item.life_sheet_url ? "Habilitar lectura pública y descargar QR" : "Crear QR público para el equipo"}>{sharingQrEquipmentId === item.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}</button>}</div>)}{!visibleItems.length && <p className="py-8 text-sm text-muted-foreground">No hay equipos que coincidan con los filtros.</p>}</div>}
         </section>
 
         <section className="rounded-xl border bg-card p-4">
-          {!selected ? <div className="flex min-h-[240px] items-center justify-center text-center text-sm text-muted-foreground">Selecciona un equipo para ver sus registros.</div> : <><div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3"><div><h2 className="text-xl font-semibold">{selected.equipment_name}</h2><p className="text-sm text-muted-foreground">{selected.section_name || "Sin sección"}{selected.plant_area_name ? ` · ${selected.plant_area_name}` : ""}</p></div><div className="flex gap-3">{user.role === "ADMIN" && selected.life_sheet_url && <button type="button" onClick={() => void openPublicQr(selected.equipment_id, selected.equipment_name)} disabled={sharingQrEquipmentId === selected.equipment_id} className="inline-flex items-center gap-1 text-sm text-primary hover:underline disabled:opacity-50">{sharingQrEquipmentId === selected.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}QR público</button>}{user.role !== "WORKER" && selected.life_sheet_url && <a className="inline-flex items-center gap-1 text-sm text-primary hover:underline" href={selected.life_sheet_url} target="_blank" rel="noreferrer">Abrir en Drive <ExternalLink className="h-3.5 w-3.5" /></a>}</div></div><div className="mt-4 overflow-x-auto"><table className="w-full min-w-[1320px] text-left text-sm"><thead><tr className="border-b text-xs uppercase text-muted-foreground"><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">OT</th><th className="px-2 py-2">Trabajo</th><th className="px-2 py-2">Realizado por</th><th className="px-2 py-2">Autorizado por</th><th className="px-2 py-2">Observaciones</th><th className="px-2 py-2">Repuestos</th><th className="px-2 py-2">Tiempo real</th><th className="px-2 py-2">Estado</th><th className="px-2 py-2">Tipo</th></tr></thead><tbody>{selected.records.map((record) => <tr key={record.work_order_id} className="border-b last:border-0 align-top"><td className="px-2 py-2 whitespace-nowrap">{dateLabel(record.event_date)}</td><td className="px-2 py-2 whitespace-nowrap font-medium"><Link className="text-primary hover:underline" href={`/hojas-vida/ordenes/${selected.equipment_id}/${record.work_order_id}`}>{record.ot_number}</Link></td><td className="max-w-[240px] px-2 py-2">{record.description || record.title}</td><td className="px-2 py-2">{record.performed_by || "—"}</td><td className="px-2 py-2">{record.authorized_by || "—"}</td><td className="max-w-[240px] px-2 py-2">{record.observations || "—"}</td><td className="max-w-[220px] px-2 py-2">{record.resources_required || "—"}</td><td className="px-2 py-2 whitespace-nowrap">{record.worked_duration || "—"}</td><td className="px-2 py-2">{record.status}</td><td className="px-2 py-2">{record.maintenance_type}</td></tr>)}</tbody></table>{!selected.records.length && <p className="py-8 text-sm text-muted-foreground">Este equipo aún no tiene OT registradas.</p>}</div></>}
+          {!selected ? <div className="flex min-h-[240px] items-center justify-center text-center text-sm text-muted-foreground">Selecciona un equipo para ver sus registros.</div> : <><div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3"><div><h2 className="text-xl font-semibold">{selected.equipment_name}</h2><p className="text-sm text-muted-foreground">{selected.section_name || "Sin sección"}{selected.plant_area_name ? ` · ${selected.plant_area_name}` : ""}</p></div><div className="flex flex-wrap gap-3">{user.role === "ADMIN" && <Button size="sm" variant="outline" onClick={() => setLegacyImportOpen(true)}><FileSpreadsheet className="mr-2 h-4 w-4" />Importar historial antiguo</Button>}{user.role === "ADMIN" && <button type="button" onClick={() => void openPublicQr(selected.equipment_id, selected.equipment_name, Boolean(selected.life_sheet_url))} disabled={sharingQrEquipmentId === selected.equipment_id} className="inline-flex items-center gap-1 text-sm text-primary hover:underline disabled:opacity-50">{sharingQrEquipmentId === selected.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}QR público</button>}{user.role !== "WORKER" && selected.life_sheet_url && <a className="inline-flex items-center gap-1 text-sm text-primary hover:underline" href={selected.life_sheet_url} target="_blank" rel="noreferrer">Abrir en Drive <ExternalLink className="h-3.5 w-3.5" /></a>}</div></div>
+            {selected.legacy_records.length > 0 && <div className="mt-4"><h3 className="mb-2 font-semibold">Historial antiguo importado <span className="text-xs font-normal text-muted-foreground">({selected.legacy_records.length})</span></h3><div className="max-h-[420px] overflow-auto rounded-lg border"><table className="w-full min-w-[760px] text-left text-sm"><thead className="sticky top-0 z-10 bg-muted/90 text-xs uppercase text-muted-foreground"><tr><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Descripción del trabajo</th><th className="px-3 py-2">Repuestos e insumos</th><th className="px-3 py-2">Realizado por</th><th className="px-3 py-2">Observaciones</th></tr></thead><tbody>{selected.legacy_records.map((record) => <tr key={record.id} className="border-t align-top"><td className="whitespace-nowrap px-3 py-2">{dateLabel(record.event_date)}</td><td className="max-w-[300px] whitespace-pre-wrap px-3 py-2">{record.description}</td><td className="max-w-[220px] whitespace-pre-wrap px-3 py-2">{record.resources_required || "—"}</td><td className="max-w-[180px] whitespace-pre-wrap px-3 py-2">{record.performed_by || "—"}</td><td className="max-w-[240px] whitespace-pre-wrap px-3 py-2">{record.observations || "—"}</td></tr>)}</tbody></table></div></div>}
+            <div className="mt-4 max-h-[520px] overflow-auto rounded-lg border"><table className="w-full min-w-[1320px] text-left text-sm"><thead className="sticky top-0 z-10 bg-background"><tr className="border-b text-xs uppercase text-muted-foreground"><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">OT</th><th className="px-2 py-2">Trabajo</th><th className="px-2 py-2">Realizado por</th><th className="px-2 py-2">Autorizado por</th><th className="px-2 py-2">Observaciones</th><th className="px-2 py-2">Repuestos</th><th className="px-2 py-2">Tiempo real</th><th className="px-2 py-2">Estado</th><th className="px-2 py-2">Tipo</th></tr></thead><tbody>{selected.records.map((record) => <tr key={record.work_order_id} className="border-b last:border-0 align-top"><td className="px-2 py-2 whitespace-nowrap">{dateLabel(record.event_date)}</td><td className="px-2 py-2 whitespace-nowrap font-medium"><Link className="text-primary hover:underline" href={`/hojas-vida/ordenes/${selected.equipment_id}/${record.work_order_id}`}>{record.ot_number}</Link></td><td className="max-w-[240px] px-2 py-2">{record.description || record.title}</td><td className="px-2 py-2">{record.performed_by || "—"}</td><td className="px-2 py-2">{record.authorized_by || "—"}</td><td className="max-w-[240px] px-2 py-2">{record.observations || "—"}</td><td className="max-w-[220px] px-2 py-2">{record.resources_required || "—"}</td><td className="px-2 py-2 whitespace-nowrap">{record.worked_duration || "—"}</td><td className="px-2 py-2">{record.status}</td><td className="px-2 py-2">{record.maintenance_type}</td></tr>)}</tbody></table>{!selected.records.length && !selected.legacy_records.length && <p className="py-8 text-sm text-muted-foreground">Este equipo aún no tiene registros en su hoja de vida.</p>}</div></>}
           {loadingDetail && <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Cargando detalle...</div>}
         </section>
       </div>
-      {qrEquipment && <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="equipment-qr-title" onMouseDown={(event) => { if (event.target === event.currentTarget) setQrEquipment(null); }}><div className="w-full max-w-sm rounded-xl border bg-card p-5 shadow-xl"><div className="mb-4 flex items-start justify-between gap-3"><div><h2 id="equipment-qr-title" className="text-lg font-semibold">Hoja de vida: {qrEquipment.name}</h2><p className="text-sm text-muted-foreground">El QR abre la ficha pública de solo lectura en la app. El PNG llevará el logo Maltexco y el nombre del equipo.</p></div><button type="button" onClick={() => setQrEquipment(null)} className="rounded-md p-1 text-muted-foreground hover:bg-muted" aria-label="Cerrar código QR"><X className="h-5 w-5" /></button></div><div ref={qrCanvasContainer} className="flex justify-center rounded-lg bg-white p-4"><QRCodeCanvas value={qrEquipment.url} size={240} level="M" includeMargin /></div><p className="mt-3 text-xs text-muted-foreground">La ficha permite consultar el historial y abrir los documentos disponibles en Drive. No muestra controles de edición ni otro QR.</p><div className="mt-4 flex gap-2"><Button className="flex-1" onClick={() => void downloadEquipmentQr()}><Download className="mr-2 h-4 w-4" />Descargar QR PNG</Button><a href={qrEquipment.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border px-3 text-sm hover:bg-muted"><ExternalLink className="h-4 w-4" />Abrir</a></div></div></div>}
+      {legacyImportOpen && selected && <LegacyHistoryImport equipmentId={selected.equipment_id} equipmentName={selected.equipment_name} onClose={() => setLegacyImportOpen(false)} onImported={(result) => void handleLegacyImported(result)} />}
+      {qrEquipment && <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="equipment-qr-title" onMouseDown={(event) => { if (event.target === event.currentTarget) setQrEquipment(null); }}><div className="w-full max-w-sm rounded-xl border bg-card p-5 shadow-xl"><div className="mb-4 flex items-start justify-between gap-3"><div><h2 id="equipment-qr-title" className="text-lg font-semibold">Hoja de vida: {qrEquipment.name}</h2><p className="text-sm text-muted-foreground">El QR abre la ficha pública de solo lectura en la app. El PNG llevará el logo Maltexco y el nombre del equipo.</p></div><button type="button" onClick={() => setQrEquipment(null)} className="rounded-md p-1 text-muted-foreground hover:bg-muted" aria-label="Cerrar código QR"><X className="h-5 w-5" /></button></div><div ref={qrCanvasContainer} className="flex justify-center rounded-lg bg-white p-4"><QRCodeCanvas value={qrEquipment.url} size={240} level="M" includeMargin /></div><p className="mt-3 text-xs text-muted-foreground">{qrEquipment.hasDriveSheet ? "La ficha permite consultar el historial y abrir los documentos disponibles en Drive." : "El equipo aún no tiene hoja en Drive. El QR abrirá su ficha vacía y seguirá siendo el mismo cuando se registre la primera OT."} No muestra controles de edición ni otro QR.</p><div className="mt-4 flex gap-2"><Button className="flex-1" onClick={() => void downloadEquipmentQr()}><Download className="mr-2 h-4 w-4" />Descargar QR PNG</Button><a href={qrEquipment.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-md border px-3 text-sm hover:bg-muted"><ExternalLink className="h-4 w-4" />Abrir</a></div></div></div>}
     </Shell>
   );
 }

@@ -16,9 +16,11 @@ from app.api.dependencies import require_roles
 from app.db.session import get_db
 from app.models.user import User, UserRole
 from app.models.work_order import WorkOrder
+from app.models.area import Area
 from app.models.material_catalog import MaterialCatalog
 from app.models.plant_area import PlantArea
 from app.models.plant_area_merge import PlantAreaMergeHistory
+from app.models.section_merge import SectionMergeHistory
 from app.schemas.kpi import (
     KpiMaintenanceRow,
     KpiMonthRow,
@@ -123,6 +125,26 @@ async def _active_area_aliases(db: AsyncSession):
             name_by_key[_area_key(alias)] = display_name
             id_by_key[_area_key(alias)] = area_id
     return name_by_key, id_by_key, labels_by_id
+
+
+async def _active_section_aliases(db: AsyncSession):
+    rows = (await db.execute(
+        select(SectionMergeHistory, Area.name)
+        .join(Area, Area.id == SectionMergeHistory.canonical_section_id)
+        .where(SectionMergeHistory.status == "ACTIVE")
+    )).all()
+    name_by_key: dict[str, str] = {}
+    labels_by_canonical: dict[str, set[str]] = {}
+    for merge, canonical_name in rows:
+        display_name = canonical_name.strip()
+        key = _area_key(display_name)
+        labels_by_canonical.setdefault(key, {display_name})
+        name_by_key[key] = display_name
+        for alias in merge.source_section_names or []:
+            alias_key = _area_key(alias)
+            labels_by_canonical[key].add(alias.strip())
+            name_by_key[alias_key] = display_name
+    return name_by_key, labels_by_canonical
 
 
 def _parse_estimated_minutes(value: str | None) -> float:
@@ -306,8 +328,13 @@ async def get_kpis(
             query = query.where(func.upper(func.trim(WorkOrder.plant_area)).in_(legacy_labels))
         else:
             query = query.where(WorkOrder.plant_area == plant_area.strip().upper())
+    section_name_by_key, section_labels_by_canonical = await _active_section_aliases(db)
     if section_name and section_name.strip():
-        query = query.where(func.lower(func.coalesce(WorkOrder.section_name, "")) == section_name.strip().lower())
+        requested = section_name.strip()
+        canonical_key = _area_key(requested)
+        canonical_label = section_name_by_key.get(canonical_key, requested)
+        labels = section_labels_by_canonical.get(_area_key(canonical_label), {canonical_label})
+        query = query.where(func.lower(func.coalesce(WorkOrder.section_name, "")).in_([label.lower() for label in labels]))
     if selected_type:
         query = query.where(WorkOrder.maintenance_type == selected_type)
 
@@ -395,7 +422,8 @@ async def get_kpis(
         area_type_row["minutes"] += minutes
 
         section_value = wo.section_name or (wo.area.name if wo.area else None)
-        section = (section_value or "Sin sección").strip() or "Sin sección"
+        section_raw = (section_value or "Sin sección").strip() or "Sin sección"
+        section = section_name_by_key.get(_area_key(section_raw), section_raw)
         section_key = (area, section)
         section_row = section_counts.setdefault(section_key, {
             "total": 0, "completed": 0, "minutes": 0.0,

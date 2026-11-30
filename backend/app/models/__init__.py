@@ -28,6 +28,8 @@ from app.models.hazardous_waste import HazardousWasteRecord, HazardousWasteSetti
 from app.models.preventive import PreventiveAlertSettings, PreventivePlan
 from app.models.equipment_merge import EquipmentMergeHistory
 from app.models.plant_area_merge import PlantAreaMergeHistory
+from app.models.equipment_legacy_life import EquipmentLegacyLifeRecord
+from app.models.section_merge import SectionMergeHistory
 
 __all__ = [
     "User",
@@ -61,4 +63,6 @@ __all__ = [
     "PreventiveAlertSettings",
     "EquipmentMergeHistory",
     "PlantAreaMergeHistory",
+    "EquipmentLegacyLifeRecord",
+    "SectionMergeHistory",
 ]

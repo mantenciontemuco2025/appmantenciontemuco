@@ -89,6 +89,7 @@ export interface EquipmentLifeSummary {
   section_name: string | null;
   plant_area_name: string | null;
   work_order_count: number;
+  legacy_record_count: number;
   life_sheet_file_id: string | null;
   life_sheet_url: string | null;
   life_sheet_sync_status: string;
@@ -115,6 +116,19 @@ export interface EquipmentLifeRecord {
 
 export interface EquipmentLifeDetail extends EquipmentLifeSummary {
   records: EquipmentLifeRecord[];
+  legacy_records: EquipmentLegacyLifeRecord[];
+}
+
+export interface EquipmentLegacyLifeRecord {
+  id: number;
+  event_date: string | null;
+  description: string;
+  resources_required: string | null;
+  performed_by: string | null;
+  observations: string | null;
+  source_filename: string;
+  source_sheet: string;
+  source_row: number;
 }
 
 export interface PublicEquipmentLifeRecord {
@@ -139,6 +153,7 @@ export interface PublicEquipmentLifeDetail {
   plant_area_name: string | null;
   life_sheet_url: string | null;
   records: PublicEquipmentLifeRecord[];
+  legacy_records: EquipmentLegacyLifeRecord[];
 }
 
 export interface EquipmentLifeWorkOrderView {
