@@ -21,6 +21,8 @@ _ACCENT_GROUPS = {
     "y": "ýÿŷỳỵỷỹ",
     "z": "źżž",
 }
+_ACCENT_SOURCE = "".join(chars for chars in _ACCENT_GROUPS.values())
+_ACCENT_TARGET = "".join(base * len(chars) for base, chars in _ACCENT_GROUPS.items())
 
 
 def normalize_search_text(value: str) -> str:
@@ -29,9 +31,9 @@ def normalize_search_text(value: str) -> str:
 
 
 def accent_insensitive_contains(column: ColumnElement, value: str) -> ColumnElement:
-    """Build a portable SQL expression matching text regardless of accents."""
-    normalized_column = func.lower(column)
-    for base, accented_chars in _ACCENT_GROUPS.items():
-        for accented in accented_chars:
-            normalized_column = func.replace(normalized_column, accented, base)
+    """Build a PostgreSQL expression matching text regardless of accents."""
+    # PostgreSQL translate() folds all accented letters in one SQL call.
+    # Building nested replace() calls here made SQLAlchemy's expression tree
+    # excessively deep and caused searches to fail while compiling the query.
+    normalized_column = func.translate(func.lower(column), _ACCENT_SOURCE, _ACCENT_TARGET)
     return normalized_column.like(f"%{normalize_search_text(value)}%")
