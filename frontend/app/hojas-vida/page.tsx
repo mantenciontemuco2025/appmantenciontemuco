@@ -21,7 +21,7 @@ import type { EquipmentLegacyLifeRecord, EquipmentLifeBackfillAccepted, Equipmen
 const UNASSIGNED_AREA_KEY = "__sin_area_general__";
 const UNASSIGNED_SECTION_KEY = "__sin_seccion__";
 
-async function createQrLabelImage(url: string, equipmentName: string): Promise<Uint8Array> {
+async function createQrLabelImage(url: string, equipmentName: string, compact = false): Promise<Uint8Array> {
   const qrHost = document.createElement("div");
   qrHost.style.position = "fixed";
   qrHost.style.left = "-10000px";
@@ -44,23 +44,23 @@ async function createQrLabelImage(url: string, equipmentName: string): Promise<U
 
     const canvas = document.createElement("canvas");
     canvas.width = 760;
-    canvas.height = 960;
+    canvas.height = compact ? 460 : 960;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("No se pudo preparar una etiqueta QR.");
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, canvas.width, canvas.height);
 
-    const logoWidth = 540;
+    const logoWidth = compact ? 300 : 540;
     const logoHeight = logoWidth * (logo.height / logo.width);
-    context.drawImage(logo, (canvas.width - logoWidth) / 2, 30, logoWidth, logoHeight);
+    context.drawImage(logo, (canvas.width - logoWidth) / 2, compact ? 8 : 30, logoWidth, logoHeight);
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillStyle = "#52504b";
-    context.font = "bold 28px Arial, sans-serif";
-    context.fillText("HOJA DE VIDA DEL EQUIPO", canvas.width / 2, 250);
+    context.font = compact ? "bold 19px Arial, sans-serif" : "bold 28px Arial, sans-serif";
+    context.fillText("HOJA DE VIDA DEL EQUIPO", canvas.width / 2, compact ? 112 : 250);
 
     context.fillStyle = "#172033";
-    context.font = "bold 36px Arial, sans-serif";
+    context.font = compact ? "bold 30px Arial, sans-serif" : "bold 36px Arial, sans-serif";
     const lines: string[] = [];
     let line = "";
     for (const word of equipmentName.trim().split(/\s+/)) {
@@ -73,14 +73,18 @@ async function createQrLabelImage(url: string, equipmentName: string): Promise<U
       }
     }
     if (line) lines.push(line);
-    const nameStart = 300;
-    lines.slice(0, 3).forEach((nameLine, index) => context.fillText(nameLine, canvas.width / 2, nameStart + index * 44, 680));
+    const nameStart = compact ? 153 : 300;
+    const maxNameLines = compact ? 2 : 3;
+    const nameLineHeight = compact ? 35 : 44;
+    lines.slice(0, maxNameLines).forEach((nameLine, index) => context.fillText(nameLine, canvas.width / 2, nameStart + index * nameLineHeight, 700));
 
-    const qrSize = 420;
-    const qrTop = Math.max(440, nameStart + Math.min(lines.length, 3) * 44 + 20);
+    const qrSize = compact ? 185 : 420;
+    const qrTop = compact
+      ? Math.max(220, nameStart + Math.min(lines.length, maxNameLines) * nameLineHeight + 3)
+      : Math.max(440, nameStart + Math.min(lines.length, maxNameLines) * nameLineHeight + 20);
     context.drawImage(qrCanvas, (canvas.width - qrSize) / 2, qrTop, qrSize, qrSize);
     context.fillStyle = "#f2b51b";
-    context.fillRect(100, 930, canvas.width - 200, 5);
+    context.fillRect(100, canvas.height - 20, canvas.width - 200, 5);
 
     const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error("No se pudo crear la imagen QR.")), "image/png"));
     return new Uint8Array(await blob.arrayBuffer());
@@ -159,6 +163,7 @@ export default function EquipmentLifePage() {
   const [legacyRecordToEdit, setLegacyRecordToEdit] = useState<EquipmentLegacyLifeRecord | null>(null);
   const [deletingLegacyRecordId, setDeletingLegacyRecordId] = useState<number | null>(null);
   const [qrDocumentArea, setQrDocumentArea] = useState("");
+  const [qrLabelsPerPage, setQrLabelsPerPage] = useState<4 | 8>(4);
   const [includeEquipmentWithoutRecords, setIncludeEquipmentWithoutRecords] = useState(false);
   const [selectedQrEquipmentIds, setSelectedQrEquipmentIds] = useState<number[]>([]);
   const [qrDocumentProgress, setQrDocumentProgress] = useState<{ done: number; total: number; equipment: string } | null>(null);
@@ -425,6 +430,7 @@ export default function EquipmentLifePage() {
   }
 
   async function downloadAreaQrDocument() {
+    const labelsPerPage = qrLabelsPerPage;
     const selectedIds = new Set(selectedQrEquipmentIds);
     const areaItems = qrDocumentAreaItems.filter((item) => selectedIds.has(item.equipment_id));
     if (!areaItems.length || !user || user.role !== "ADMIN") return;
@@ -433,7 +439,7 @@ export default function EquipmentLifePage() {
     const detail = includeEquipmentWithoutRecords
       ? ` Se incluirán ${withoutRecordsCount} equipos sin registros; sus QR abrirán una ficha vacía hasta que se registre la primera OT.`
       : " Solo se incluirán equipos con hoja de vida existente en Drive.";
-    if (!window.confirm(`Se preparará un Word para “${areaLabel}” con los ${areaItems.length} equipos seleccionados.${detail} En las hojas que ya existen se habilitará lectura pública de Drive. ¿Continuar?`)) return;
+    if (!window.confirm(`Se preparará un Word para “${areaLabel}” con los ${areaItems.length} equipos seleccionados, ${labelsPerPage} por página.${detail} En las hojas que ya existen se habilitará lectura pública de Drive. ¿Continuar?`)) return;
 
     setQrDocumentProgress({ done: 0, total: areaItems.length, equipment: areaItems[0].equipment_name });
     setMessage(null);
@@ -446,7 +452,7 @@ export default function EquipmentLifePage() {
         try {
           const result = await api.post<{ token: string; drive_url: string | null; drive_ready: boolean }>(`/api/equipment-life/${item.equipment_id}/public-link`, {});
           const url = new URL(`/public/hojas-vida/${encodeURIComponent(result.token)}`, window.location.origin).toString();
-          labels.push({ name: item.equipment_name, image: await createQrLabelImage(url, item.equipment_name) });
+          labels.push({ name: item.equipment_name, image: await createQrLabelImage(url, item.equipment_name, labelsPerPage === 8) });
         } catch (error) {
           failures.push(`${item.equipment_name}: ${error instanceof Error ? error.message : "no se pudo crear el QR"}`);
         }
@@ -459,26 +465,30 @@ export default function EquipmentLifePage() {
 
       const tableBorder = { style: BorderStyle.SINGLE, size: 6, color: "D4D9E2" };
       const tableCellFor = (label?: { name: string; image: Uint8Array }) => new TableCell({
-        width: { size: 4680, type: WidthType.DXA },
+        width: { size: labelsPerPage === 8 ? 5400 : 4680, type: WidthType.DXA },
         verticalAlign: VerticalAlign.CENTER,
-        margins: { top: 45, bottom: 45, left: 60, right: 60 },
+        margins: { top: labelsPerPage === 8 ? 20 : 45, bottom: labelsPerPage === 8 ? 20 : 45, left: 60, right: 60 },
         borders: { top: tableBorder, bottom: tableBorder, left: tableBorder, right: tableBorder },
         children: [new Paragraph({
           alignment: AlignmentType.CENTER,
-          children: label ? [new ImageRun({ type: "png", data: label.image, transformation: { width: 338, height: 427 } })] : [],
+          children: label ? [new ImageRun({ type: "png", data: label.image, transformation: { width: 338, height: labelsPerPage === 8 ? 204 : 427 } })] : [],
         })],
       });
       const pageChildren = [];
-      for (let offset = 0; offset < labels.length; offset += 4) {
+      for (let offset = 0; offset < labels.length; offset += labelsPerPage) {
         if (offset > 0) pageChildren.push(new Paragraph({ children: [new PageBreak()] }));
-        const pageLabels = labels.slice(offset, offset + 4);
+        const pageLabels = labels.slice(offset, offset + labelsPerPage);
+        const rows = [];
+        for (let rowOffset = 0; rowOffset < labelsPerPage; rowOffset += 2) {
+          rows.push(new TableRow({
+            cantSplit: true,
+            children: [tableCellFor(pageLabels[rowOffset]), tableCellFor(pageLabels[rowOffset + 1])],
+          }));
+        }
         pageChildren.push(new Table({
           width: { size: 10800, type: WidthType.DXA },
           columnWidths: [5400, 5400],
-          rows: [
-            new TableRow({ cantSplit: true, children: [tableCellFor(pageLabels[0]), tableCellFor(pageLabels[1])] }),
-            new TableRow({ cantSplit: true, children: [tableCellFor(pageLabels[2]), tableCellFor(pageLabels[3])] }),
-          ],
+          rows,
         }));
       }
       const document = new Document({
@@ -498,7 +508,7 @@ export default function EquipmentLifePage() {
       URL.revokeObjectURL(downloadUrl);
       setMessage(failures.length
         ? { kind: "error", text: `Se creó el Word con ${labels.length} QR. ${failures.length} equipos se omitieron: ${failures.slice(0, 3).join(" | ")}` }
-        : { kind: "success", text: `Documento Word creado para ${areaLabel}: ${labels.length} QR, cuatro por página.` });
+        : { kind: "success", text: `Documento Word creado para ${areaLabel}: ${labels.length} QR, ${labelsPerPage} por página.` });
     } catch (error) {
       setMessage({ kind: "error", text: error instanceof Error ? error.message : "No se pudo crear el documento Word." });
     } finally {
@@ -595,7 +605,7 @@ export default function EquipmentLifePage() {
 
       {message && <div className={`mb-4 rounded-lg border p-3 text-sm ${message.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-green-200 bg-green-50 text-green-800"}`}>{message.text}</div>}
 
-      {user.role === "ADMIN" && <section className="mb-4 rounded-xl border bg-card p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><div className="min-w-64 flex-1"><h2 className="font-semibold">Imprimir códigos QR por equipos</h2><p className="mt-1 text-sm text-muted-foreground">Elige un área, despliega sus secciones y marca los equipos para el Word. Se imprimen cuatro etiquetas por página.</p><label className="mt-3 block text-sm font-medium">Área general<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrDocumentArea} onChange={(event) => { setQrDocumentArea(event.target.value); setSelectedQrEquipmentIds([]); }} disabled={!!qrDocumentProgress}><option value="">Selecciona un área</option>{qrDocumentAreas.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select></label><label className="mt-3 flex items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-4 w-4" checked={includeEquipmentWithoutRecords} onChange={(event) => setIncludeEquipmentWithoutRecords(event.target.checked)} disabled={!!qrDocumentProgress} />Incluir equipos sin registros</label></div><Button onClick={() => void downloadAreaQrDocument()} disabled={!qrDocumentArea || !qrDocumentEquipmentCount || !!qrDocumentProgress}><FileText className="mr-2 h-4 w-4" />{qrDocumentProgress ? `Preparando ${qrDocumentProgress.done}/${qrDocumentProgress.total}...` : `Descargar Word (${qrDocumentEquipmentCount})`}</Button></div>{qrDocumentArea && <><div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{qrDocumentEquipmentCount} seleccionados de {qrDocumentAreaItems.length} disponibles.{includeEquipmentWithoutRecords ? ` ${qrDocumentAreaItems.filter((item) => item.work_order_count + item.legacy_record_count === 0).length} no tienen registros.` : ""} Las hojas existentes se habilitarán para lectura pública.</p><Button type="button" size="sm" variant="outline" onClick={() => setSelectedQrEquipmentIds(allAreaEquipmentSelected ? [] : qrDocumentAreaItems.map((item) => item.equipment_id))} disabled={!qrDocumentAreaItems.length || !!qrDocumentProgress}>{allAreaEquipmentSelected ? "Quitar selección del área" : "Seleccionar todos del área"}</Button></div><div className="mt-2 max-h-72 space-y-2 overflow-y-auto rounded-lg border bg-muted/20 p-2">{qrDocumentSections.map(([sectionKey, section]) => { const sectionIds = section.items.map((item) => item.equipment_id); const selectedInSection = sectionIds.filter((id) => selectedQrEquipmentIds.includes(id)).length; const allSectionSelected = sectionIds.length > 0 && selectedInSection === sectionIds.length; return <details key={sectionKey} className="rounded-md border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">{section.name} <span className="text-xs font-normal text-muted-foreground">({selectedInSection}/{section.items.length} seleccionados)</span></summary><div className="border-t px-3 py-2"><label className="mb-2 flex cursor-pointer items-center gap-2 text-xs font-medium text-primary"><input type="checkbox" className="h-4 w-4" checked={allSectionSelected} onChange={(event) => setSelectedQrEquipmentIds((current) => event.target.checked ? [...new Set([...current, ...sectionIds])] : current.filter((id) => !sectionIds.includes(id)))} />Seleccionar toda la sección</label><div className="grid gap-1 sm:grid-cols-2">{section.items.map((item) => <label key={item.equipment_id} className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted/50"><input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedQrEquipmentIds.includes(item.equipment_id)} onChange={(event) => setSelectedQrEquipmentIds((current) => event.target.checked ? [...current, item.equipment_id] : current.filter((id) => id !== item.equipment_id))} /><span className="min-w-0 flex-1 truncate" title={item.equipment_name}>{item.equipment_name}</span><span className="shrink-0 text-xs text-muted-foreground">{item.work_order_count + item.legacy_record_count} reg.</span></label>)}</div></div></details>; })}{!qrDocumentSections.length && <p className="p-4 text-center text-sm text-muted-foreground">No hay equipos disponibles en esta área con los filtros actuales.</p>}</div></>}{qrDocumentProgress && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Preparando: {qrDocumentProgress.equipment}</span><span>{Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%` }} /></div></div>}</section>}
+      {user.role === "ADMIN" && <section className="mb-4 rounded-xl border bg-card p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><div className="min-w-64 flex-1"><h2 className="font-semibold">Imprimir códigos QR por equipos</h2><p className="mt-1 text-sm text-muted-foreground">Elige un área, despliega sus secciones y marca los equipos para el Word. Elige si quieres imprimir cuatro u ocho etiquetas por página.</p><label className="mt-3 block text-sm font-medium">Área general<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrDocumentArea} onChange={(event) => { setQrDocumentArea(event.target.value); setSelectedQrEquipmentIds([]); }} disabled={!!qrDocumentProgress}><option value="">Selecciona un área</option>{qrDocumentAreas.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select></label><label className="mt-3 block text-sm font-medium">Etiquetas por página<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrLabelsPerPage} onChange={(event) => setQrLabelsPerPage(Number(event.target.value) as 4 | 8)} disabled={!!qrDocumentProgress}><option value={4}>4 por página · etiquetas grandes</option><option value={8}>8 por página · etiquetas compactas</option></select></label><label className="mt-3 flex items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-4 w-4" checked={includeEquipmentWithoutRecords} onChange={(event) => setIncludeEquipmentWithoutRecords(event.target.checked)} disabled={!!qrDocumentProgress} />Incluir equipos sin registros</label></div><Button onClick={() => void downloadAreaQrDocument()} disabled={!qrDocumentArea || !qrDocumentEquipmentCount || !!qrDocumentProgress}><FileText className="mr-2 h-4 w-4" />{qrDocumentProgress ? `Preparando ${qrDocumentProgress.done}/${qrDocumentProgress.total}...` : `Descargar Word (${qrDocumentEquipmentCount})`}</Button></div>{qrDocumentArea && <><div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{qrDocumentEquipmentCount} seleccionados de {qrDocumentAreaItems.length} disponibles.{includeEquipmentWithoutRecords ? ` ${qrDocumentAreaItems.filter((item) => item.work_order_count + item.legacy_record_count === 0).length} no tienen registros.` : ""} Las hojas existentes se habilitarán para lectura pública.</p><Button type="button" size="sm" variant="outline" onClick={() => setSelectedQrEquipmentIds(allAreaEquipmentSelected ? [] : qrDocumentAreaItems.map((item) => item.equipment_id))} disabled={!qrDocumentAreaItems.length || !!qrDocumentProgress}>{allAreaEquipmentSelected ? "Quitar selección del área" : "Seleccionar todos del área"}</Button></div><div className="mt-2 max-h-72 space-y-2 overflow-y-auto rounded-lg border bg-muted/20 p-2">{qrDocumentSections.map(([sectionKey, section]) => { const sectionIds = section.items.map((item) => item.equipment_id); const selectedInSection = sectionIds.filter((id) => selectedQrEquipmentIds.includes(id)).length; const allSectionSelected = sectionIds.length > 0 && selectedInSection === sectionIds.length; return <details key={sectionKey} className="rounded-md border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">{section.name} <span className="text-xs font-normal text-muted-foreground">({selectedInSection}/{section.items.length} seleccionados)</span></summary><div className="border-t px-3 py-2"><label className="mb-2 flex cursor-pointer items-center gap-2 text-xs font-medium text-primary"><input type="checkbox" className="h-4 w-4" checked={allSectionSelected} onChange={(event) => setSelectedQrEquipmentIds((current) => event.target.checked ? [...new Set([...current, ...sectionIds])] : current.filter((id) => !sectionIds.includes(id)))} />Seleccionar toda la sección</label><div className="grid gap-1 sm:grid-cols-2">{section.items.map((item) => <label key={item.equipment_id} className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted/50"><input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedQrEquipmentIds.includes(item.equipment_id)} onChange={(event) => setSelectedQrEquipmentIds((current) => event.target.checked ? [...current, item.equipment_id] : current.filter((id) => id !== item.equipment_id))} /><span className="min-w-0 flex-1 truncate" title={item.equipment_name}>{item.equipment_name}</span><span className="shrink-0 text-xs text-muted-foreground">{item.work_order_count + item.legacy_record_count} reg.</span></label>)}</div></div></details>; })}{!qrDocumentSections.length && <p className="p-4 text-center text-sm text-muted-foreground">No hay equipos disponibles en esta área con los filtros actuales.</p>}</div></>}{qrDocumentProgress && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Preparando: {qrDocumentProgress.equipment}</span><span>{Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%` }} /></div></div>}</section>}
 
       {backfilling && backfillStatus?.status === "running" && (() => {
         const percent = backfillStatus.sheets_total > 0 ? Math.min(100, Math.round((backfillStatus.sheets_processed / backfillStatus.sheets_total) * 100)) : 0;
