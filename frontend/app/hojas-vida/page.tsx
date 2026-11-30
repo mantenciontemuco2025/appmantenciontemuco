@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AlignmentType, BorderStyle, Document, Footer, Header, ImageRun, PageBreak, Packer, Paragraph, Table, TableCell, TableRow, VerticalAlign, WidthType } from "docx";
-import { Download, ExternalLink, FileSpreadsheet, FileText, Loader2, Pencil, QrCode, RefreshCw, Search, X } from "lucide-react";
+import { Download, ExternalLink, FileSpreadsheet, FileText, Loader2, Pencil, QrCode, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -155,6 +155,7 @@ export default function EquipmentLifePage() {
   const [syncingEquipmentId, setSyncingEquipmentId] = useState<number | null>(null);
   const [legacyImportOpen, setLegacyImportOpen] = useState(false);
   const [legacyRecordToEdit, setLegacyRecordToEdit] = useState<EquipmentLegacyLifeRecord | null>(null);
+  const [deletingLegacyRecordId, setDeletingLegacyRecordId] = useState<number | null>(null);
   const [qrDocumentArea, setQrDocumentArea] = useState("");
   const [includeEquipmentWithoutRecords, setIncludeEquipmentWithoutRecords] = useState(false);
   const [selectedQrEquipmentIds, setSelectedQrEquipmentIds] = useState<number[]>([]);
@@ -212,6 +213,33 @@ export default function EquipmentLifePage() {
         ? "Registro antiguo actualizado. La hoja de vida de Drive también quedó actualizada."
         : `Registro guardado en la app, pero la sincronización con Drive quedó pendiente${result.sheet_sync_error ? `: ${result.sheet_sync_error}` : ". Puedes reintentar desde Hojas de vida."}`,
     });
+  }
+
+  async function deleteLegacyRecord(record: EquipmentLegacyLifeRecord) {
+    if (!selected) return;
+    const confirmed = window.confirm(`¿Eliminar definitivamente el registro “${record.description.slice(0, 120)}” del historial antiguo de ${selected.equipment_name}? Las OTs no se modificarán.`);
+    if (!confirmed) return;
+    const equipment = selected;
+    setDeletingLegacyRecordId(record.id);
+    try {
+      const result = await api.del<{ record_id: number; sheet_sync_status: string; sheet_sync_error: string | null }>(
+        `/api/equipment-life/${equipment.equipment_id}/legacy-records/${record.id}`,
+      );
+      await openDetail(equipment);
+      await loadItems();
+      setMessage({
+        kind: result.sheet_sync_status === "SYNCED" || !equipment.life_sheet_url ? "success" : "error",
+        text: result.sheet_sync_status === "SYNCED"
+          ? "Registro antiguo eliminado. La hoja de vida de Drive quedó actualizada."
+          : !equipment.life_sheet_url
+            ? "Registro antiguo eliminado. Este equipo todavía no tiene una hoja de Drive que actualizar."
+          : `Registro eliminado de la app, pero la sincronización con Drive quedó pendiente${result.sheet_sync_error ? `: ${result.sheet_sync_error}` : ". Puedes reintentar desde Hojas de vida."}`,
+      });
+    } catch (reason) {
+      setMessage({ kind: "error", text: reason instanceof Error ? reason.message : "No se pudo eliminar el registro antiguo." });
+    } finally {
+      setDeletingLegacyRecordId(null);
+    }
   }
 
   async function getBackfillStatusWithRetry() {
@@ -577,7 +605,7 @@ export default function EquipmentLifePage() {
 
         <section className="rounded-xl border bg-card p-4">
           {!selected ? <div className="flex min-h-[240px] items-center justify-center text-center text-sm text-muted-foreground">Selecciona un equipo para ver sus registros.</div> : <><div className="flex flex-wrap items-start justify-between gap-3 border-b pb-3"><div><h2 className="text-xl font-semibold">{selected.equipment_name}</h2><p className="text-sm text-muted-foreground">{selected.section_name || "Sin sección"}{selected.plant_area_name ? ` · ${selected.plant_area_name}` : ""}</p></div><div className="flex flex-wrap gap-3">{user.role === "ADMIN" && <Button size="sm" variant="outline" onClick={() => setLegacyImportOpen(true)}><FileSpreadsheet className="mr-2 h-4 w-4" />Importar historial antiguo</Button>}{user.role === "ADMIN" && <button type="button" onClick={() => void openPublicQr(selected.equipment_id, selected.equipment_name, Boolean(selected.life_sheet_url))} disabled={sharingQrEquipmentId === selected.equipment_id} className="inline-flex items-center gap-1 text-sm text-primary hover:underline disabled:opacity-50">{sharingQrEquipmentId === selected.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}QR público</button>}{user.role !== "WORKER" && selected.life_sheet_url && <a className="inline-flex items-center gap-1 text-sm text-primary hover:underline" href={selected.life_sheet_url} target="_blank" rel="noreferrer">Abrir en Drive <ExternalLink className="h-3.5 w-3.5" /></a>}</div></div>
-            {selected.legacy_records.length > 0 && <div className="mt-4"><h3 className="mb-2 font-semibold">Historial antiguo importado <span className="text-xs font-normal text-muted-foreground">({selected.legacy_records.length})</span></h3><div className="max-h-[420px] overflow-auto rounded-lg border"><table className="w-full min-w-[850px] text-left text-sm"><thead className="sticky top-0 z-10 bg-muted/90 text-xs uppercase text-muted-foreground"><tr><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Descripción del trabajo</th><th className="px-3 py-2">Repuestos e insumos</th><th className="px-3 py-2">Realizado por</th><th className="px-3 py-2">Observaciones</th>{user.role === "ADMIN" && <th className="px-3 py-2">Acción</th>}</tr></thead><tbody>{selected.legacy_records.map((record) => <tr key={record.id} className="border-t align-top"><td className="whitespace-nowrap px-3 py-2">{dateLabel(record.event_date)}</td><td className="max-w-[300px] whitespace-pre-wrap px-3 py-2">{record.description}</td><td className="max-w-[220px] whitespace-pre-wrap px-3 py-2">{record.resources_required || "—"}</td><td className="max-w-[180px] whitespace-pre-wrap px-3 py-2">{record.performed_by || "—"}</td><td className="max-w-[240px] whitespace-pre-wrap px-3 py-2">{record.observations || "—"}</td>{user.role === "ADMIN" && <td className="whitespace-nowrap px-3 py-2"><Button type="button" size="sm" variant="outline" onClick={() => setLegacyRecordToEdit(record)}><Pencil className="mr-1.5 h-3.5 w-3.5" />Editar</Button></td>}</tr>)}</tbody></table></div></div>}
+            {selected.legacy_records.length > 0 && <div className="mt-4"><h3 className="mb-2 font-semibold">Historial antiguo importado <span className="text-xs font-normal text-muted-foreground">({selected.legacy_records.length})</span></h3><div className="max-h-[420px] overflow-auto rounded-lg border"><table className="w-full min-w-[940px] text-left text-sm"><thead className="sticky top-0 z-10 bg-muted/90 text-xs uppercase text-muted-foreground"><tr><th className="px-3 py-2">Fecha</th><th className="px-3 py-2">Descripción del trabajo</th><th className="px-3 py-2">Repuestos e insumos</th><th className="px-3 py-2">Realizado por</th><th className="px-3 py-2">Observaciones</th>{user.role === "ADMIN" && <th className="px-3 py-2">Acciones</th>}</tr></thead><tbody>{selected.legacy_records.map((record) => <tr key={record.id} className="border-t align-top"><td className="whitespace-nowrap px-3 py-2">{dateLabel(record.event_date)}</td><td className="max-w-[300px] whitespace-pre-wrap px-3 py-2">{record.description}</td><td className="max-w-[220px] whitespace-pre-wrap px-3 py-2">{record.resources_required || "—"}</td><td className="max-w-[180px] whitespace-pre-wrap px-3 py-2">{record.performed_by || "—"}</td><td className="max-w-[240px] whitespace-pre-wrap px-3 py-2">{record.observations || "—"}</td>{user.role === "ADMIN" && <td className="whitespace-nowrap px-3 py-2"><div className="flex gap-1.5"><Button type="button" size="sm" variant="outline" onClick={() => setLegacyRecordToEdit(record)} disabled={deletingLegacyRecordId !== null}><Pencil className="mr-1.5 h-3.5 w-3.5" />Editar</Button><Button type="button" size="sm" variant="outline" className="text-red-700 hover:bg-red-50 hover:text-red-800" onClick={() => void deleteLegacyRecord(record)} disabled={deletingLegacyRecordId !== null || legacyRecordToEdit !== null}>{deletingLegacyRecordId === record.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}<span className="sr-only">Eliminar registro</span></Button></div></td>}</tr>)}</tbody></table></div></div>}
             <div className="mt-4 max-h-[520px] overflow-auto rounded-lg border"><table className="w-full min-w-[1320px] text-left text-sm"><thead className="sticky top-0 z-10 bg-background"><tr className="border-b text-xs uppercase text-muted-foreground"><th className="px-2 py-2">Fecha</th><th className="px-2 py-2">OT</th><th className="px-2 py-2">Trabajo</th><th className="px-2 py-2">Realizado por</th><th className="px-2 py-2">Autorizado por</th><th className="px-2 py-2">Observaciones</th><th className="px-2 py-2">Repuestos</th><th className="px-2 py-2">Tiempo real</th><th className="px-2 py-2">Estado</th><th className="px-2 py-2">Tipo</th></tr></thead><tbody>{selected.records.map((record) => <tr key={record.work_order_id} className="border-b last:border-0 align-top"><td className="px-2 py-2 whitespace-nowrap">{dateLabel(record.event_date)}</td><td className="px-2 py-2 whitespace-nowrap font-medium"><Link className="text-primary hover:underline" href={`/hojas-vida/ordenes/${selected.equipment_id}/${record.work_order_id}`}>{record.ot_number}</Link></td><td className="max-w-[240px] px-2 py-2">{record.description || record.title}</td><td className="px-2 py-2">{record.performed_by || "—"}</td><td className="px-2 py-2">{record.authorized_by || "—"}</td><td className="max-w-[240px] px-2 py-2">{record.observations || "—"}</td><td className="max-w-[220px] px-2 py-2">{record.resources_required || "—"}</td><td className="px-2 py-2 whitespace-nowrap">{record.worked_duration || "—"}</td><td className="px-2 py-2">{record.status}</td><td className="px-2 py-2">{record.maintenance_type}</td></tr>)}</tbody></table>{!selected.records.length && !selected.legacy_records.length && <p className="py-8 text-sm text-muted-foreground">Este equipo aún no tiene registros en su hoja de vida.</p>}</div></>}
           {loadingDetail && <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Cargando detalle...</div>}
         </section>

@@ -98,6 +98,12 @@ class EquipmentLegacyLifeEditResult(BaseModel):
     sheet_sync_error: str | None = None
 
 
+class EquipmentLegacyLifeDeleteResult(BaseModel):
+    record_id: int
+    sheet_sync_status: str
+    sheet_sync_error: str | None = None
+
+
 class PublicEquipmentLifeRecord(BaseModel):
     work_order_id: int
     ot_number: str
