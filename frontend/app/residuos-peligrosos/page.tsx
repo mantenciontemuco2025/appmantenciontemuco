@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageLoading } from "@/components/ui/page-loading";
 import { api } from "@/lib/api";
+import { normalizeSearchText } from "@/lib/search";
 import { useAuth } from "@/lib/auth";
 
 type RecordRow = {
@@ -87,12 +88,12 @@ export default function HazardousWastePage() {
   }, [records, load]);
   const storedCount = useMemo(() => serverStoredCount ?? records.filter((r) => !r.disposal_date).length, [records, serverStoredCount]);
   const visibleRecords = useMemo(() => {
-    const needle = search.trim().toLocaleLowerCase("es");
+    const needle = normalizeSearchText(search.trim());
     return records.filter((row) => {
       if (storedOnly && row.disposal_date) return false;
       if (!needle) return true;
       return [row.waste_name, row.respel_code, row.origin]
-        .some((value) => value?.toLocaleLowerCase("es").includes(needle));
+        .some((value) => normalizeSearchText(value).includes(needle));
     });
   }, [records, search, storedOnly]);
   const options = useMemo(() => ({

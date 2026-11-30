@@ -8,6 +8,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user, require_roles
+from app.core.search import accent_insensitive_contains
 from app.db.session import get_db
 from app.models.material_catalog import MaterialCatalog
 from app.models.user import User, UserRole
@@ -101,12 +102,11 @@ async def list_active_materials(
     normalized_codes = list(dict.fromkeys(code.strip().upper() for code in codes if code.strip()))[:50]
     search_conditions = []
     if query:
-        term = f"%{query}%"
         search_conditions.append(
             or_(
-                MaterialCatalog.code.ilike(term),
-                MaterialCatalog.description.ilike(term),
-                MaterialCatalog.family.ilike(term),
+                accent_insensitive_contains(MaterialCatalog.code, query),
+                accent_insensitive_contains(MaterialCatalog.description, query),
+                accent_insensitive_contains(MaterialCatalog.family, query),
             )
         )
     if normalized_codes:
@@ -141,11 +141,10 @@ async def list_material_catalog(
         statement = statement.where(MaterialCatalog.active.is_(True))
         count_statement = count_statement.where(MaterialCatalog.active.is_(True))
     if query:
-        term = f"%{query}%"
         condition = or_(
-            MaterialCatalog.code.ilike(term),
-            MaterialCatalog.description.ilike(term),
-            MaterialCatalog.family.ilike(term),
+            accent_insensitive_contains(MaterialCatalog.code, query),
+            accent_insensitive_contains(MaterialCatalog.description, query),
+            accent_insensitive_contains(MaterialCatalog.family, query),
         )
         statement = statement.where(condition)
         count_statement = count_statement.where(condition)

@@ -27,6 +27,7 @@ from sqlalchemy.orm import noload, selectinload
 from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import get_current_user, require_roles
+from app.core.search import accent_insensitive_contains
 from app.core.config import settings
 from app.core.loto import (
     controls_from_legacy_status,
@@ -1201,14 +1202,13 @@ async def list_historical_pending_classification(
     query = _list_query().where(WorkOrder.is_historical.is_(True))
 
     if search and search.strip():
-        pattern = f"%{search.strip()}%"
         query = query.where(or_(
-            WorkOrder.ot_number.ilike(pattern),
-            WorkOrder.original_ot_number.ilike(pattern),
-            WorkOrder.title.ilike(pattern),
-            WorkOrder.description.ilike(pattern),
-            WorkOrder.equipment.has(Equipment.name.ilike(pattern)),
-            WorkOrder.responsible_user.has(User.full_name.ilike(pattern)),
+            accent_insensitive_contains(WorkOrder.ot_number, search.strip()),
+            accent_insensitive_contains(WorkOrder.original_ot_number, search.strip()),
+            accent_insensitive_contains(WorkOrder.title, search.strip()),
+            accent_insensitive_contains(WorkOrder.description, search.strip()),
+            WorkOrder.equipment.has(accent_insensitive_contains(Equipment.name, search.strip())),
+            WorkOrder.responsible_user.has(accent_insensitive_contains(User.full_name, search.strip())),
         ))
     if date_from is not None:
         query = query.where(WorkOrder.execution_date >= date_from)
@@ -2159,21 +2159,19 @@ async def list_work_orders(
         )
 
     if search and search.strip():
-        search_value = f"%{search.strip()}%"
         query = query.where(
             or_(
-                WorkOrder.ot_number.ilike(search_value),
-                WorkOrder.original_ot_number.ilike(search_value),
-                WorkOrder.title.ilike(search_value),
+                accent_insensitive_contains(WorkOrder.ot_number, search.strip()),
+                accent_insensitive_contains(WorkOrder.original_ot_number, search.strip()),
+                accent_insensitive_contains(WorkOrder.title, search.strip()),
             )
         )
 
     if responsible and responsible.strip():
-        responsible_value = f"%{responsible.strip()}%"
         query = query.where(
             or_(
-                WorkOrder.responsible_user.has(User.full_name.ilike(responsible_value)),
-                WorkOrder.external_executor_name.ilike(responsible_value),
+                WorkOrder.responsible_user.has(accent_insensitive_contains(User.full_name, responsible.strip())),
+                accent_insensitive_contains(WorkOrder.external_executor_name, responsible.strip()),
             )
         )
 

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
 import type { SelectOption } from "@/components/ui/select";
+import { normalizeSearchText } from "@/lib/search";
 
 interface SearchableSelectProps {
   label: string;
@@ -13,10 +14,6 @@ interface SearchableSelectProps {
   searchPlaceholder?: string;
   emptyMessage?: string;
   disabled?: boolean;
-}
-
-function normalize(value: string) {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
 }
 
 export function SearchableSelect({
@@ -34,9 +31,9 @@ export function SearchableSelect({
   const [activeIndex, setActiveIndex] = useState(0);
   const selected = options.find((option) => option.value === value);
   const filteredOptions = useMemo(() => {
-    const normalizedQuery = normalize(query.trim());
+    const normalizedQuery = normalizeSearchText(query.trim());
     if (!normalizedQuery) return options;
-    return options.filter((option) => normalize(option.label).includes(normalizedQuery));
+    return options.filter((option) => normalizeSearchText(option.label).includes(normalizedQuery));
   }, [options, query]);
 
   function choose(option: SelectOption) {

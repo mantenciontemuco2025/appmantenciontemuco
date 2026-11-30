@@ -7,6 +7,7 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { normalizeSearchText } from "@/lib/search";
 
 type CustomAttribute = { label: string; value: string };
 type InventoryHierarchy = {
@@ -176,10 +177,10 @@ export default function EquipmentInventoryPage() {
   }, [user]);
 
   const filtered = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase("es");
+    const query = normalizeSearchText(search.trim());
     if (!query) return items;
     return items.filter((item) => [item.name, item.inventory_code, item.category, item.model, item.location, item.area_name, item.plant_area_name]
-      .some((value) => value?.toLocaleLowerCase("es").includes(query)));
+      .some((value) => normalizeSearchText(value).includes(query)));
   }, [items, search]);
   const groupedItems = useMemo(() => {
     const areas = new Map<string, { name: string; sections: Map<string, { name: string; items: EquipmentInventory[] }> }>();
@@ -211,22 +212,22 @@ export default function EquipmentInventoryPage() {
   }, [filtered]);
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const mergeCandidates = useMemo(() => {
-    const query = mergeSearch.trim().toLocaleLowerCase("es");
+    const query = normalizeSearchText(mergeSearch.trim());
     return items.filter((item) => item.id !== selectedId && (!query || [item.name, item.inventory_code, item.area_name, item.plant_area_name]
-      .some((value) => value?.toLocaleLowerCase("es").includes(query))));
+      .some((value) => normalizeSearchText(value).includes(query))));
   }, [items, mergeSearch, selectedId]);
   const plantAreaMergeCandidates = useMemo(() => {
-    const query = plantAreaMergeSearch.trim().toLocaleLowerCase("es");
+    const query = normalizeSearchText(plantAreaMergeSearch.trim());
     return hierarchy.filter((area) => area.id !== Number(plantAreaCanonicalId)
-      && (!query || area.name.toLocaleLowerCase("es").includes(query)));
+      && (!query || normalizeSearchText(area.name).includes(query)));
   }, [hierarchy, plantAreaCanonicalId, plantAreaMergeSearch]);
   const sectionCanonical = sectionMergeOptions.find((section) => section.id === Number(sectionCanonicalId)) ?? null;
   const sectionMergeCandidates = useMemo(() => {
     if (!sectionCanonical) return [];
-    const query = sectionMergeSearch.trim().toLocaleLowerCase("es");
+    const query = normalizeSearchText(sectionMergeSearch.trim());
     return sectionMergeOptions.filter((section) => section.id !== sectionCanonical.id
       && section.plant_area_id === sectionCanonical.plant_area_id
-      && (!query || `${section.name} ${section.plant_area_name || "sin área general"}`.toLocaleLowerCase("es").includes(query)));
+      && (!query || normalizeSearchText(`${section.name} ${section.plant_area_name || "sin área general"}`).includes(query)));
   }, [sectionMergeOptions, sectionCanonical, sectionMergeSearch]);
 
   function beginEdit(item: EquipmentInventory) {

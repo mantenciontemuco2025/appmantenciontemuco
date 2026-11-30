@@ -12,10 +12,12 @@ import { PageLoading } from "@/components/ui/page-loading";
 import { Button } from "@/components/ui/button";
 import { LegacyHistoryImport, type LegacyImportResult } from "@/components/equipment-life/legacy-history-import";
 import { api } from "@/lib/api";
+import { normalizeSearchText } from "@/lib/search";
 import { useAuth } from "@/lib/auth";
 import type { EquipmentLifeBackfillAccepted, EquipmentLifeBackfillStatus, EquipmentLifeDetail, EquipmentLifeSummary } from "@/lib/types";
 
 const UNASSIGNED_AREA_KEY = "__sin_area_general__";
+const UNASSIGNED_SECTION_KEY = "__sin_seccion__";
 
 async function createQrLabelImage(url: string, equipmentName: string): Promise<Uint8Array> {
   const qrHost = document.createElement("div");
@@ -102,11 +104,42 @@ function dateLabel(value: string | null) {
   return day && month && year ? `${day}-${month}-${year}` : value;
 }
 
+function EquipmentLifeListItem({
+  item,
+  isAdmin,
+  isSelected,
+  isCreatingSheet,
+  isPreparingQr,
+  onOpen,
+  onCreateSheet,
+  onOpenQr,
+}: {
+  item: EquipmentLifeSummary;
+  isAdmin: boolean;
+  isSelected: boolean;
+  isCreatingSheet: boolean;
+  isPreparingQr: boolean;
+  onOpen: () => void;
+  onCreateSheet: () => void;
+  onOpenQr: () => void;
+}) {
+  return <div className={`flex items-center gap-2 rounded-lg border p-3 transition-colors hover:border-primary ${isSelected ? "border-primary bg-primary/5" : ""}`}>
+    <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
+      <div className="truncate font-semibold">{item.equipment_name}</div>
+      <div className="mt-1 text-xs text-muted-foreground">{item.section_name || "Sin sección"}{item.plant_area_name ? ` · ${item.plant_area_name}` : ""}</div>
+      <div className="mt-2 flex items-center justify-between text-xs"><span>{item.work_order_count} OT · {item.legacy_record_count} históricos</span><span className={item.life_sheet_sync_status === "SYNCED" ? "text-green-700" : item.life_sheet_sync_status === "FAILED" ? "text-red-700" : "text-amber-700"}>{statusLabel(item.life_sheet_sync_status)}</span></div>
+    </button>
+    {isAdmin && item.work_order_count > 0 && !item.life_sheet_url && <button type="button" onClick={onCreateSheet} disabled={isCreatingSheet} className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-50" aria-label={`Crear hoja de vida y QR de ${item.equipment_name}`} title="Crear hoja de vida y QR">{isCreatingSheet ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}Crear hoja + QR</button>}
+    {isAdmin && <button type="button" onClick={onOpenQr} disabled={isPreparingQr} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50" aria-label={`Crear o descargar QR de ${item.equipment_name}`} title={item.life_sheet_url ? "Habilitar lectura pública y descargar QR" : "Crear QR público para el equipo"}>{isPreparingQr ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}</button>}
+  </div>;
+}
+
 export default function EquipmentLifePage() {
   const { user, loading, logout } = useAuth();
   const [items, setItems] = useState<EquipmentLifeSummary[]>([]);
   const [selected, setSelected] = useState<EquipmentLifeDetail | null>(null);
   const [search, setSearch] = useState("");
+  const [areaFilter, setAreaFilter] = useState("");
   const [sectionFilter, setSectionFilter] = useState("");
   const [onlyWithRecords, setOnlyWithRecords] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
@@ -122,6 +155,7 @@ export default function EquipmentLifePage() {
   const [legacyImportOpen, setLegacyImportOpen] = useState(false);
   const [qrDocumentArea, setQrDocumentArea] = useState("");
   const [includeEquipmentWithoutRecords, setIncludeEquipmentWithoutRecords] = useState(false);
+  const [selectedQrEquipmentIds, setSelectedQrEquipmentIds] = useState<number[]>([]);
   const [qrDocumentProgress, setQrDocumentProgress] = useState<{ done: number; total: number; equipment: string } | null>(null);
 
   async function loadItems() {
@@ -333,21 +367,15 @@ export default function EquipmentLifePage() {
   }
 
   async function downloadAreaQrDocument() {
-    const areaItems = items.filter((item) => {
-      const matchesArea = qrDocumentArea === UNASSIGNED_AREA_KEY
-        ? !item.plant_area_name?.trim()
-        : item.plant_area_name === qrDocumentArea;
-      const hasDriveSheet = Boolean(item.life_sheet_file_id && item.life_sheet_url);
-      const hasHistory = item.work_order_count + item.legacy_record_count > 0;
-      return matchesArea && (hasDriveSheet || (includeEquipmentWithoutRecords && !hasHistory));
-    });
+    const selectedIds = new Set(selectedQrEquipmentIds);
+    const areaItems = qrDocumentAreaItems.filter((item) => selectedIds.has(item.equipment_id));
     if (!areaItems.length || !user || user.role !== "ADMIN") return;
     const areaLabel = qrDocumentArea === UNASSIGNED_AREA_KEY ? "Sin área" : qrDocumentArea;
     const withoutRecordsCount = areaItems.filter((item) => item.work_order_count + item.legacy_record_count === 0).length;
     const detail = includeEquipmentWithoutRecords
       ? ` Se incluirán ${withoutRecordsCount} equipos sin registros; sus QR abrirán una ficha vacía hasta que se registre la primera OT.`
       : " Solo se incluirán equipos con hoja de vida existente en Drive.";
-    if (!window.confirm(`Se preparará un Word para “${areaLabel}” con ${areaItems.length} equipos.${detail} En las hojas que ya existen se habilitará lectura pública de Drive. ¿Continuar?`)) return;
+    if (!window.confirm(`Se preparará un Word para “${areaLabel}” con los ${areaItems.length} equipos seleccionados.${detail} En las hojas que ya existen se habilitará lectura pública de Drive. ¿Continuar?`)) return;
 
     setQrDocumentProgress({ done: 0, total: areaItems.length, equipment: areaItems[0].equipment_name });
     setMessage(null);
@@ -421,12 +449,20 @@ export default function EquipmentLifePage() {
   }
 
   const filtered = useMemo(() => {
-    const needle = search.trim().toLowerCase();
+    const needle = normalizeSearchText(search.trim());
     if (!needle) return items;
-    return items.filter((item) => [item.equipment_name, item.section_name, item.plant_area_name].some((value) => value?.toLowerCase().includes(needle)));
+    return items.filter((item) => [item.equipment_name, item.section_name, item.plant_area_name].some((value) => normalizeSearchText(value).includes(needle)));
   }, [items, search]);
 
-  const sections = useMemo(() => Array.from(new Set(items.filter((item) => item.work_order_count > 0 && item.section_name).map((item) => item.section_name as string))).sort((a, b) => a.localeCompare(b, "es")), [items]);
+  const lifeAreaOptions = useMemo(() => {
+    const names = Array.from(new Set(items.map((item) => item.plant_area_name?.trim()).filter((name): name is string => Boolean(name)))).sort((a, b) => a.localeCompare(b, "es"));
+    return items.some((item) => !item.plant_area_name?.trim()) ? [UNASSIGNED_AREA_KEY, ...names] : names;
+  }, [items]);
+  const areaFilteredItems = useMemo(() => items.filter((item) => !areaFilter || (areaFilter === UNASSIGNED_AREA_KEY ? !item.plant_area_name?.trim() : item.plant_area_name === areaFilter)), [items, areaFilter]);
+  const lifeSectionOptions = useMemo(() => {
+    const names = Array.from(new Set(areaFilteredItems.map((item) => item.section_name?.trim()).filter((name): name is string => Boolean(name)))).sort((a, b) => a.localeCompare(b, "es"));
+    return areaFilteredItems.some((item) => !item.section_name?.trim()) ? [UNASSIGNED_SECTION_KEY, ...names] : names;
+  }, [areaFilteredItems]);
   const qrDocumentEligibleItems = useMemo(
     () => items.filter((item) => {
       const hasDriveSheet = Boolean(item.life_sheet_file_id && item.life_sheet_url);
@@ -440,19 +476,55 @@ export default function EquipmentLifePage() {
     const hasUnassigned = qrDocumentEligibleItems.some((item) => !item.plant_area_name?.trim());
     return hasUnassigned ? [UNASSIGNED_AREA_KEY, ...assigned] : assigned;
   }, [qrDocumentEligibleItems]);
-  const qrDocumentEquipmentCount = qrDocumentEligibleItems.filter((item) => {
-    const matchesArea = qrDocumentArea === UNASSIGNED_AREA_KEY
-      ? !item.plant_area_name?.trim()
-      : item.plant_area_name === qrDocumentArea;
-    return matchesArea;
-  }).length;
+  const qrDocumentAreaItems = useMemo(() => qrDocumentEligibleItems.filter((item) => qrDocumentArea === UNASSIGNED_AREA_KEY
+    ? !item.plant_area_name?.trim()
+    : item.plant_area_name === qrDocumentArea), [qrDocumentEligibleItems, qrDocumentArea]);
+  const qrDocumentSections = useMemo(() => {
+    const groups = new Map<string, { name: string; items: EquipmentLifeSummary[] }>();
+    for (const item of qrDocumentAreaItems) {
+      const name = item.section_name?.trim() || "Sin sección";
+      const key = item.section_name?.trim() || UNASSIGNED_SECTION_KEY;
+      const group = groups.get(key) || { name, items: [] };
+      group.items.push(item);
+      groups.set(key, group);
+    }
+    return [...groups.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, "es"));
+  }, [qrDocumentAreaItems]);
+  const qrDocumentEquipmentCount = qrDocumentAreaItems.filter((item) => selectedQrEquipmentIds.includes(item.equipment_id)).length;
+  const allAreaEquipmentSelected = qrDocumentAreaItems.length > 0 && qrDocumentEquipmentCount === qrDocumentAreaItems.length;
   const qrDocumentAreaLabel = qrDocumentArea === UNASSIGNED_AREA_KEY ? "Sin área" : qrDocumentArea;
+  useEffect(() => {
+    const availableIds = new Set(qrDocumentAreaItems.map((item) => item.equipment_id));
+    setSelectedQrEquipmentIds((current) => current.filter((id) => availableIds.has(id)));
+  }, [qrDocumentAreaItems]);
   useEffect(() => {
     if (qrDocumentArea && !qrDocumentAreas.includes(qrDocumentArea)) {
       setQrDocumentArea(qrDocumentAreas[0] || "");
     }
   }, [qrDocumentArea, qrDocumentAreas]);
-  const visibleItems = useMemo(() => filtered.filter((item) => (!onlyWithRecords || item.work_order_count + item.legacy_record_count > 0) && (!sectionFilter || item.section_name === sectionFilter)), [filtered, onlyWithRecords, sectionFilter]);
+  const visibleItems = useMemo(() => filtered.filter((item) =>
+    (!areaFilter || (areaFilter === UNASSIGNED_AREA_KEY ? !item.plant_area_name?.trim() : item.plant_area_name === areaFilter))
+    && (!sectionFilter || (sectionFilter === UNASSIGNED_SECTION_KEY ? !item.section_name?.trim() : item.section_name === sectionFilter))
+    && (!onlyWithRecords || item.work_order_count + item.legacy_record_count > 0)), [filtered, areaFilter, sectionFilter, onlyWithRecords]);
+  const groupedVisibleItems = useMemo(() => {
+    const groups = new Map<string, { name: string; sections: Map<string, { name: string; items: EquipmentLifeSummary[] }> }>();
+    for (const item of visibleItems) {
+      const areaName = item.plant_area_name?.trim() || "Sin área";
+      const areaKey = item.plant_area_name?.trim() || UNASSIGNED_AREA_KEY;
+      const area = groups.get(areaKey) || { name: areaName, sections: new Map() };
+      const sectionName = item.section_name?.trim() || "Sin sección";
+      const sectionKey = item.section_name?.trim() || UNASSIGNED_SECTION_KEY;
+      const section = area.sections.get(sectionKey) || { name: sectionName, items: [] };
+      section.items.push(item);
+      area.sections.set(sectionKey, section);
+      groups.set(areaKey, area);
+    }
+    return [...groups.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, "es")).map(([key, area]) => ({
+      key,
+      ...area,
+      sections: [...area.sections.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name, "es")).map(([sectionKey, section]) => ({ key: sectionKey, ...section })),
+    }));
+  }, [visibleItems]);
 
   if (loading || !user) return <PageLoading message={loading ? "Validando sesión..." : "Redirigiendo..."} />;
 
@@ -465,7 +537,7 @@ export default function EquipmentLifePage() {
 
       {message && <div className={`mb-4 rounded-lg border p-3 text-sm ${message.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-green-200 bg-green-50 text-green-800"}`}>{message.text}</div>}
 
-      {user.role === "ADMIN" && <section className="mb-4 rounded-xl border bg-card p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><div className="min-w-64 flex-1"><h2 className="font-semibold">Imprimir códigos QR por área</h2><p className="mt-1 text-sm text-muted-foreground">Crea un Word por área, con cuatro etiquetas por página. Puedes incluir equipos sin registros.</p><label className="mt-3 block text-sm font-medium">Área general<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrDocumentArea} onChange={(event) => setQrDocumentArea(event.target.value)} disabled={!!qrDocumentProgress}><option value="">Selecciona un área</option>{qrDocumentAreas.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select></label><label className="mt-3 flex items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-4 w-4" checked={includeEquipmentWithoutRecords} onChange={(event) => setIncludeEquipmentWithoutRecords(event.target.checked)} disabled={!!qrDocumentProgress} />Incluir equipos sin registros</label></div><Button onClick={() => void downloadAreaQrDocument()} disabled={!qrDocumentArea || !qrDocumentEquipmentCount || !!qrDocumentProgress}><FileText className="mr-2 h-4 w-4" />{qrDocumentProgress ? `Preparando ${qrDocumentProgress.done}/${qrDocumentProgress.total}...` : `Descargar Word de ${qrDocumentAreaLabel || "área"}`}</Button></div>{qrDocumentArea && <p className="mt-2 text-xs text-muted-foreground">{qrDocumentEquipmentCount} equipos incluidos.{includeEquipmentWithoutRecords ? ` ${items.filter((item) => (qrDocumentArea === UNASSIGNED_AREA_KEY ? !item.plant_area_name?.trim() : item.plant_area_name === qrDocumentArea) && item.work_order_count + item.legacy_record_count === 0).length} sin registros; sus QR mostrarán una ficha vacía hasta la primera OT.` : ""} Las hojas que ya existen en Drive se habilitarán para lectura pública.</p>}{qrDocumentProgress && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Preparando: {qrDocumentProgress.equipment}</span><span>{Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%` }} /></div></div>}</section>}
+      {user.role === "ADMIN" && <section className="mb-4 rounded-xl border bg-card p-4 shadow-sm"><div className="flex flex-wrap items-end gap-3"><div className="min-w-64 flex-1"><h2 className="font-semibold">Imprimir códigos QR por equipos</h2><p className="mt-1 text-sm text-muted-foreground">Elige un área, despliega sus secciones y marca los equipos para el Word. Se imprimen cuatro etiquetas por página.</p><label className="mt-3 block text-sm font-medium">Área general<select className="mt-1 h-10 w-full rounded-md border bg-background px-3 font-normal" value={qrDocumentArea} onChange={(event) => { setQrDocumentArea(event.target.value); setSelectedQrEquipmentIds([]); }} disabled={!!qrDocumentProgress}><option value="">Selecciona un área</option>{qrDocumentAreas.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select></label><label className="mt-3 flex items-center gap-2 text-sm font-medium"><input type="checkbox" className="h-4 w-4" checked={includeEquipmentWithoutRecords} onChange={(event) => setIncludeEquipmentWithoutRecords(event.target.checked)} disabled={!!qrDocumentProgress} />Incluir equipos sin registros</label></div><Button onClick={() => void downloadAreaQrDocument()} disabled={!qrDocumentArea || !qrDocumentEquipmentCount || !!qrDocumentProgress}><FileText className="mr-2 h-4 w-4" />{qrDocumentProgress ? `Preparando ${qrDocumentProgress.done}/${qrDocumentProgress.total}...` : `Descargar Word (${qrDocumentEquipmentCount})`}</Button></div>{qrDocumentArea && <><div className="mt-3 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{qrDocumentEquipmentCount} seleccionados de {qrDocumentAreaItems.length} disponibles.{includeEquipmentWithoutRecords ? ` ${qrDocumentAreaItems.filter((item) => item.work_order_count + item.legacy_record_count === 0).length} no tienen registros.` : ""} Las hojas existentes se habilitarán para lectura pública.</p><Button type="button" size="sm" variant="outline" onClick={() => setSelectedQrEquipmentIds(allAreaEquipmentSelected ? [] : qrDocumentAreaItems.map((item) => item.equipment_id))} disabled={!qrDocumentAreaItems.length || !!qrDocumentProgress}>{allAreaEquipmentSelected ? "Quitar selección del área" : "Seleccionar todos del área"}</Button></div><div className="mt-2 max-h-72 space-y-2 overflow-y-auto rounded-lg border bg-muted/20 p-2">{qrDocumentSections.map(([sectionKey, section]) => { const sectionIds = section.items.map((item) => item.equipment_id); const selectedInSection = sectionIds.filter((id) => selectedQrEquipmentIds.includes(id)).length; const allSectionSelected = sectionIds.length > 0 && selectedInSection === sectionIds.length; return <details key={sectionKey} className="rounded-md border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">{section.name} <span className="text-xs font-normal text-muted-foreground">({selectedInSection}/{section.items.length} seleccionados)</span></summary><div className="border-t px-3 py-2"><label className="mb-2 flex cursor-pointer items-center gap-2 text-xs font-medium text-primary"><input type="checkbox" className="h-4 w-4" checked={allSectionSelected} onChange={(event) => setSelectedQrEquipmentIds((current) => event.target.checked ? [...new Set([...current, ...sectionIds])] : current.filter((id) => !sectionIds.includes(id)))} />Seleccionar toda la sección</label><div className="grid gap-1 sm:grid-cols-2">{section.items.map((item) => <label key={item.equipment_id} className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-muted/50"><input type="checkbox" className="h-4 w-4 shrink-0" checked={selectedQrEquipmentIds.includes(item.equipment_id)} onChange={(event) => setSelectedQrEquipmentIds((current) => event.target.checked ? [...current, item.equipment_id] : current.filter((id) => id !== item.equipment_id))} /><span className="min-w-0 flex-1 truncate" title={item.equipment_name}>{item.equipment_name}</span><span className="shrink-0 text-xs text-muted-foreground">{item.work_order_count + item.legacy_record_count} reg.</span></label>)}</div></div></details>; })}{!qrDocumentSections.length && <p className="p-4 text-center text-sm text-muted-foreground">No hay equipos disponibles en esta área con los filtros actuales.</p>}</div></>}{qrDocumentProgress && <div className="mt-3"><div className="mb-1 flex justify-between text-xs text-muted-foreground"><span>Preparando: {qrDocumentProgress.equipment}</span><span>{Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%</span></div><div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary transition-all" style={{ width: `${Math.round((qrDocumentProgress.done / qrDocumentProgress.total) * 100)}%` }} /></div></div>}</section>}
 
       {backfilling && backfillStatus?.status === "running" && (() => {
         const percent = backfillStatus.sheets_total > 0 ? Math.min(100, Math.round((backfillStatus.sheets_processed / backfillStatus.sheets_total) * 100)) : 0;
@@ -478,10 +550,14 @@ export default function EquipmentLifePage() {
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
         <section className="rounded-xl border bg-card p-4">
-          <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_180px]"><div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" /><input className="h-10 w-full rounded-md border bg-background pl-9 pr-3 text-sm" placeholder="Buscar equipo o sección..." value={search} onChange={(event) => setSearch(event.target.value)} /></div><select className="h-10 rounded-md border bg-background px-3 text-sm" value={sectionFilter} onChange={(event) => setSectionFilter(event.target.value)}><option value="">Secciones con registros</option>{sections.map((section) => <option key={section} value={section}>{section}</option>)}</select></div>
+          <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(150px,0.65fr)] lg:grid-cols-[minmax(0,1fr)_minmax(130px,0.55fr)_minmax(145px,0.6fr)]">
+            <div className="relative"><Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" /><input className="h-10 w-full rounded-md border bg-background pl-9 pr-3 text-sm" placeholder="Buscar equipo o sección..." value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+            <select aria-label="Filtrar por área" className="h-10 min-w-0 rounded-md border bg-background px-3 text-sm" value={areaFilter} onChange={(event) => { setAreaFilter(event.target.value); setSectionFilter(""); }}><option value="">Todas las áreas</option>{lifeAreaOptions.map((area) => <option key={area} value={area}>{area === UNASSIGNED_AREA_KEY ? "Sin área" : area}</option>)}</select>
+            <select aria-label="Filtrar por sección" className="h-10 min-w-0 rounded-md border bg-background px-3 text-sm" value={sectionFilter} onChange={(event) => setSectionFilter(event.target.value)}><option value="">Todas las secciones</option>{lifeSectionOptions.map((section) => <option key={section} value={section}>{section === UNASSIGNED_SECTION_KEY ? "Sin sección" : section}</option>)}</select>
+          </div>
           <label className="mb-3 flex items-center gap-2 text-sm text-muted-foreground"><input type="checkbox" checked={onlyWithRecords} onChange={(event) => setOnlyWithRecords(event.target.checked)} className="h-4 w-4 rounded border-input" />Solo equipos con registros ({items.filter((item) => item.work_order_count + item.legacy_record_count > 0).length})</label>
           {user.role === "ADMIN" && items.some((item) => item.life_sheet_sync_status === "FAILED") && <details className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900"><summary className="cursor-pointer font-medium">Ver errores de sincronización ({items.filter((item) => item.life_sheet_sync_status === "FAILED").length})</summary><ul className="mt-2 max-h-48 space-y-1 overflow-auto text-xs">{items.filter((item) => item.life_sheet_sync_status === "FAILED").map((item) => <li key={item.equipment_id}><strong>{item.equipment_name}:</strong> {item.life_sheet_sync_error || "El backend no entregó el detalle del error."}</li>)}</ul></details>}
-          {loadingData ? <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Cargando equipos...</div> : <div className="max-h-[650px] space-y-2 overflow-auto">{visibleItems.map((item) => <div key={item.equipment_id} className={`flex items-center gap-2 rounded-lg border p-3 transition-colors hover:border-primary ${selected?.equipment_id === item.equipment_id ? "border-primary bg-primary/5" : ""}`}><button type="button" onClick={() => void openDetail(item)} className="min-w-0 flex-1 text-left"><div className="truncate font-semibold">{item.equipment_name}</div><div className="mt-1 text-xs text-muted-foreground">{item.section_name || "Sin sección"}{item.plant_area_name ? ` · ${item.plant_area_name}` : ""}</div><div className="mt-2 flex items-center justify-between text-xs"><span>{item.work_order_count} OT · {item.legacy_record_count} históricos</span><span className={item.life_sheet_sync_status === "SYNCED" ? "text-green-700" : item.life_sheet_sync_status === "FAILED" ? "text-red-700" : "text-amber-700"}>{statusLabel(item.life_sheet_sync_status)}</span></div></button>{user.role === "ADMIN" && item.work_order_count > 0 && !item.life_sheet_url && <button type="button" onClick={() => void createEquipmentLifeSheet(item)} disabled={syncingEquipmentId === item.equipment_id} className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium text-primary hover:bg-primary/5 disabled:opacity-50" aria-label={`Crear hoja de vida y QR de ${item.equipment_name}`} title="Crear hoja de vida y QR">{syncingEquipmentId === item.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}Crear hoja + QR</button>}{user.role === "ADMIN" && <button type="button" onClick={() => void openPublicQr(item.equipment_id, item.equipment_name, Boolean(item.life_sheet_url))} disabled={sharingQrEquipmentId === item.equipment_id} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border text-muted-foreground hover:border-primary hover:text-primary disabled:opacity-50" aria-label={`Crear o descargar QR de ${item.equipment_name}`} title={item.life_sheet_url ? "Habilitar lectura pública y descargar QR" : "Crear QR público para el equipo"}>{sharingQrEquipmentId === item.equipment_id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QrCode className="h-4 w-4" />}</button>}</div>)}{!visibleItems.length && <p className="py-8 text-sm text-muted-foreground">No hay equipos que coincidan con los filtros.</p>}</div>}
+          {loadingData ? <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Cargando equipos...</div> : <div className="max-h-[650px] space-y-2 overflow-auto">{groupedVisibleItems.map((area) => <details key={area.key} open={Boolean(search.trim()) || Boolean(areaFilter)} className="rounded-lg border bg-muted/20"><summary className="cursor-pointer px-3 py-2.5 text-sm font-semibold">{area.name} <span className="font-normal text-muted-foreground">· {area.sections.reduce((total, section) => total + section.items.length, 0)} equipos</span></summary><div className="space-y-2 border-t p-2">{area.sections.map((section) => <details key={section.key} open={Boolean(search.trim()) || Boolean(sectionFilter)} className="rounded-md border bg-background"><summary className="cursor-pointer px-3 py-2 text-sm font-medium">{section.name} <span className="font-normal text-muted-foreground">· {section.items.length}</span></summary><div className="space-y-2 border-t p-2">{section.items.map((item) => <EquipmentLifeListItem key={item.equipment_id} item={item} isAdmin={user.role === "ADMIN"} isSelected={selected?.equipment_id === item.equipment_id} isCreatingSheet={syncingEquipmentId === item.equipment_id} isPreparingQr={sharingQrEquipmentId === item.equipment_id} onOpen={() => void openDetail(item)} onCreateSheet={() => void createEquipmentLifeSheet(item)} onOpenQr={() => void openPublicQr(item.equipment_id, item.equipment_name, Boolean(item.life_sheet_url))} />)}</div></details>)}</div></details>)}{!groupedVisibleItems.length && <p className="py-8 text-center text-sm text-muted-foreground">No hay equipos que coincidan con los filtros.</p>}</div>}
         </section>
 
         <section className="rounded-xl border bg-card p-4">

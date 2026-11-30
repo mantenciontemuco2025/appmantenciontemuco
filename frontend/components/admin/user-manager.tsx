@@ -11,6 +11,7 @@ import { Select } from "@/components/ui/select";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InlineAlert } from "@/components/ui/inline-alert";
 import { usePagination } from "@/lib/use-pagination";
+import { normalizeSearchText } from "@/lib/search";
 
 const ROLE_OPTIONS = [
   { value: "WORKER", label: "Trabajador" },
@@ -212,9 +213,9 @@ export function UserManager() {
 
   const filtered = users.filter((u) => {
     if (!search.trim()) return true;
-    const q = search.toLowerCase();
+    const q = normalizeSearchText(search);
     return (
-      u.full_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)
+      normalizeSearchText(u.full_name).includes(q) || normalizeSearchText(u.email).includes(q)
     );
   });
 

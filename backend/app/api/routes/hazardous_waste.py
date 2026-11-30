@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import require_roles
 from app.core.config import settings
+from app.core.search import accent_insensitive_contains
 from app.db.session import async_session, get_db
 from app.models.hazardous_waste import HazardousWasteRecord, HazardousWasteSettings
 from app.models.user import User, UserRole
@@ -220,8 +221,11 @@ async def list_records(
     if stored_only:
         stmt = stmt.where(HazardousWasteRecord.disposal_date.is_(None))
     if search:
-        needle = f"%{search.strip()}%"
-        stmt = stmt.where(or_(HazardousWasteRecord.waste_name.ilike(needle), HazardousWasteRecord.respel_code.ilike(needle), HazardousWasteRecord.origin.ilike(needle)))
+        stmt = stmt.where(or_(
+            accent_insensitive_contains(HazardousWasteRecord.waste_name, search.strip()),
+            accent_insensitive_contains(HazardousWasteRecord.respel_code, search.strip()),
+            accent_insensitive_contains(HazardousWasteRecord.origin, search.strip()),
+        ))
     return (await db.scalars(stmt)).all()
 
 

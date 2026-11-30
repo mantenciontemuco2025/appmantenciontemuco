@@ -5,6 +5,7 @@ import { Loader2, Plus, X } from "lucide-react";
 import { api } from "@/lib/api";
 import type { MaterialCatalogItem } from "@/lib/types";
 import { Input } from "@/components/ui/input";
+import { normalizeSearchText } from "@/lib/search";
 
 type Props = {
   value: string;
@@ -96,14 +97,12 @@ export function MaterialCodePicker({ value, onChange, disabled = false }: Props)
   }, [selectedCodes, materials]);
 
   const available = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
+    const normalized = normalizeSearchText(query.trim());
     if (!normalized) return [];
     return materials
       .filter((material) => !selectedCodes.includes(material.code))
       .filter((material) =>
-        `${material.code} ${material.description} ${material.family}`
-          .toLowerCase()
-          .includes(normalized),
+        normalizeSearchText(`${material.code} ${material.description} ${material.family}`).includes(normalized),
       )
       .slice(0, 12);
   }, [materials, query, selectedCodes]);
