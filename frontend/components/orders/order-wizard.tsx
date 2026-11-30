@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Camera, Check, ImagePlus, Loader2, Plus, Save, Send, Trash2, X } from "lucide-react";
+import { Camera, Check, ImagePlus, Loader2, Plus, QrCode, Save, Send, Trash2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { PlantAreaNode, WorkOrderRecord } from "@/lib/types";
@@ -16,6 +16,7 @@ import { MaterialCodePicker } from "@/components/orders/material-code-picker";
 import { todayDateInputValue } from "@/lib/utils";
 import { MAX_EVIDENCE_PHOTOS_PER_USER } from "@/lib/evidence";
 import { prepareEvidencePhoto } from "@/lib/prepare-evidence-photo";
+import { EquipmentQrScanner } from "@/components/orders/equipment-qr-scanner";
 
 interface WorkerOption {
   id: number;
@@ -94,6 +95,7 @@ export function OrderWizard() {
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [submitting, setSubmitting] = useState<"draft" | "emit" | null>(null);
   const [error, setError] = useState("");
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const [draftRestored, setDraftRestored] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
@@ -234,6 +236,29 @@ export function OrderWizard() {
   const isSupervisor = user?.role === "SUPERVISOR";
   const isExternalWork = form.is_external_work;
   const canCreateEquipment = user?.role === "ADMIN" || isSupervisor;
+
+  function applyScannedEquipment(scannedEquipmentId: number) {
+    const match = plantAreas.flatMap((plantArea) =>
+      plantArea.sections.flatMap((section) =>
+        section.equipment
+          .filter((equipment) => equipment.id === scannedEquipmentId)
+          .map((equipment) => ({ plantArea, section, equipment })),
+      ),
+    )[0];
+    if (!match) {
+      setError("No se encontró ese equipo en el catálogo disponible para crear esta OT.");
+      return;
+    }
+    setForm((current) => ({
+      ...current,
+      plant_area: match.plantArea.name,
+      area_id: match.section.id,
+      equipment_id: match.equipment.id,
+    }));
+    setShowNewEquipment(false);
+    setEquipmentError("");
+    setError("");
+  }
 
   function set<K extends keyof Form>(key: K, value: Form[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -509,6 +534,14 @@ export function OrderWizard() {
                 setEquipmentError("");
               }}
             />
+            {user?.role === "ADMIN" && (
+              <div className="-mt-1">
+                <Button type="button" variant="outline" size="sm" onClick={() => setQrScannerOpen(true)}>
+                  <QrCode className="mr-1.5 h-4 w-4" />Escanear QR del equipo
+                </Button>
+                <p className="mt-1 text-xs text-muted-foreground">El QR completa área, sección y equipo. Revisa el resto de la OT antes de emitirla.</p>
+              </div>
+            )}
             <Select
               label="Área"
               options={plantAreaOptions}
@@ -1044,6 +1077,7 @@ export function OrderWizard() {
           </Button>
         </div>
         )}
+        {qrScannerOpen && <EquipmentQrScanner onClose={() => setQrScannerOpen(false)} onEquipmentResolved={applyScannedEquipment} />}
       </CardContent>
     </Card>
   );

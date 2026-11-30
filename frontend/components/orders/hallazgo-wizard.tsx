@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Camera, Check, Loader2, Save, Trash2 } from "lucide-react";
+import { AlertTriangle, Camera, Check, Loader2, QrCode, Save, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import type { PlantAreaNode, WorkOrderRecord } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { MaterialCodePicker } from "@/components/orders/material-code-picker";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { MAX_EVIDENCE_PHOTOS_PER_USER } from "@/lib/evidence";
 import { prepareEvidencePhoto } from "@/lib/prepare-evidence-photo";
+import { EquipmentQrScanner } from "@/components/orders/equipment-qr-scanner";
 
 type HallazgoKind = "COMPLETED" | "REQUIRES_ATTENTION";
 type TimeMode = "RANGE" | "MANUAL";
@@ -52,6 +53,7 @@ export function HallazgoWizard() {
   const [plantArea, setPlantArea] = useState<string>("");
   const [areaId, setAreaId] = useState<number | "">("");
   const [equipmentId, setEquipmentId] = useState<number | "">("");
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [kind, setKind] = useState<HallazgoKind>("COMPLETED");
   const [timeMode, setTimeMode] = useState<TimeMode>("RANGE");
   const [lotoControls, setLotoControls] = useState<string[]>(["NOT_APPLICABLE"]);
@@ -126,6 +128,24 @@ export function HallazgoWizard() {
 
   function chooseKind(value: HallazgoKind) {
     setKind(value);
+    setError("");
+  }
+
+  function applyScannedEquipment(scannedEquipmentId: number) {
+    const match = plantAreas.flatMap((plantAreaNode) =>
+      plantAreaNode.sections.flatMap((section) =>
+        section.equipment
+          .filter((equipment) => equipment.id === scannedEquipmentId)
+          .map((equipment) => ({ plantAreaNode, section, equipment })),
+      ),
+    )[0];
+    if (!match) {
+      setError("Este equipo no está dentro de las áreas y secciones autorizadas para tu usuario.");
+      return;
+    }
+    setPlantArea(String(match.plantAreaNode.id));
+    setAreaId(match.section.id);
+    setEquipmentId(match.equipment.id);
     setError("");
   }
 
@@ -274,6 +294,12 @@ export function HallazgoWizard() {
           setEquipmentId(match.equipment.id);
         }}
       />
+      <div className="-mt-3">
+        <Button type="button" variant="outline" size="sm" onClick={() => setQrScannerOpen(true)}>
+          <QrCode className="mr-1.5 h-4 w-4" />Escanear QR del equipo
+        </Button>
+        <p className="mt-1 text-xs text-muted-foreground">El QR completará el área, la sección y el equipo si están dentro de tus permisos.</p>
+      </div>
       <label className="block text-sm font-medium">Equipo (opcional)<select className="mt-1 w-full rounded-md border bg-background px-3 py-2" value={equipmentId} onChange={(e) => setEquipmentId(e.target.value ? Number(e.target.value) : "")}><option value="">Sin equipo específico / agregar después</option>{(selectedArea?.equipment || []).map((equipment) => <option key={equipment.id} value={equipment.id}>{equipment.inventory_code ? `${equipment.name} — ID ${equipment.inventory_code}` : equipment.name}</option>)}</select></label>
 
       <div><label className="block text-sm font-medium">Descripción detallada</label><textarea className="mt-1 min-h-28 w-full rounded-md border bg-background px-3 py-2" value={form.description} onChange={(e) => setField("description", e.target.value)} placeholder={completed ? "Describe el trabajo realizado..." : "Describe el problema o trabajo que debe realizarse..."} /><VoiceDictation onTranscript={(text) => appendField("description", text)} /></div>
@@ -292,6 +318,7 @@ export function HallazgoWizard() {
       <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold">Evidencia fotográfica</h3><p className="text-xs text-muted-foreground">Hasta {MAX_EVIDENCE_PHOTOS_PER_USER} fotos. Se reducen automáticamente antes de enviarlas.</p></div><Button type="button" variant="outline" onClick={() => photoInputRef.current?.click()} disabled={preparingPhotos || photos.length >= MAX_EVIDENCE_PHOTOS_PER_USER}><Camera className="mr-1 h-4 w-4" />{preparingPhotos ? "Preparando fotos…" : "Tomar / elegir foto"}</Button></div><input ref={photoInputRef} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" multiple className="hidden" onChange={(e) => void choosePhotos(e.target.files)} />{preparingPhotos && <p className="mt-2 text-xs text-muted-foreground" role="status">Convirtiendo y comprimiendo las fotos…</p>}{photos.length > 0 && <div className="mt-3 grid grid-cols-2 gap-3">{photos.map((photo) => <div key={photo.id} className="relative"><img src={photo.previewUrl} alt="Vista previa" className="h-28 w-full rounded-md object-cover" /><button type="button" onClick={() => removePhoto(photo.id)} className="absolute right-1 top-1 rounded-full bg-red-600 p-1 text-white" aria-label="Eliminar foto"><Trash2 className="h-4 w-4" /></button></div>)}</div>}</div>
 
       <div className="flex justify-end"><Button disabled={saving || preparingPhotos}><Save className="mr-2 h-4 w-4" />{preparingPhotos ? "Preparando fotos…" : saving ? "Enviando..." : completed ? "Enviar trabajo realizado" : "Enviar solicitud de atención"}</Button></div>
+      {qrScannerOpen && <EquipmentQrScanner onClose={() => setQrScannerOpen(false)} onEquipmentResolved={applyScannedEquipment} />}
     </form>
   );
 }

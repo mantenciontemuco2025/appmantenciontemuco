@@ -473,6 +473,17 @@ async def _equipment_for_public_token(
     return equipment
 
 
+@router.get("/resolve-qr/{token}")
+async def resolve_equipment_life_qr(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """Resolve an equipment-life QR for an authenticated in-app action."""
+    equipment = await _equipment_for_public_token(token, db)
+    return {"equipment_id": equipment.id}
+
+
 @router.get("/public/{token}", response_model=PublicEquipmentLifeDetail)
 async def get_public_equipment_life(
     token: str,
