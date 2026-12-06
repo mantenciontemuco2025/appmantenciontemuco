@@ -192,7 +192,7 @@ def _work_order_row(work_order) -> list[str]:
     observations = (work_order.observations or "").strip()
     completion_notes = (work_order.completion_notes or "").strip()
     if completion_notes and completion_notes != observations:
-        observations = f"{observations} | {completion_notes}" if observations else completion_notes
+        observations = f"{observations}\n{completion_notes}" if observations else completion_notes
     event_date = (
         work_order.execution_date
         or work_order.scheduled_date

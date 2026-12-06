@@ -98,7 +98,7 @@ def _records(work_orders: list[WorkOrder]) -> list[EquipmentLifeRecord]:
         observations = (wo.observations or "").strip()
         completion_notes = (wo.completion_notes or "").strip()
         if completion_notes and completion_notes != observations:
-            observations = f"{observations} | {completion_notes}" if observations else completion_notes
+            observations = f"{observations}\n{completion_notes}" if observations else completion_notes
         result.append(
             EquipmentLifeRecord(
                 work_order_id=wo.id,

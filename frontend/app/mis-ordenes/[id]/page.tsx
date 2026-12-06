@@ -69,7 +69,7 @@ function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="py-2 border-b border-border last:border-0">
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="text-sm font-medium">{value}</div>
+      <div className="whitespace-pre-wrap break-words text-sm font-medium">{value}</div>
     </div>
   );
 }
@@ -793,6 +793,7 @@ export default function MisOrdenDetailPage({ params }: { params: Promise<{ id: s
                     className={`${inputCls} min-h-[60px]`}
                     value={form.observations}
                     onChange={(e) => updateFormField("observations", e.target.value)}
+                    placeholder="Presiona Enter para separar las observaciones en líneas."
                   />
                   <VoiceDictation
                     onTranscript={(text) => appendDictation("observations", text)}

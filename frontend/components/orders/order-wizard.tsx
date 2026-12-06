@@ -869,7 +869,7 @@ export function OrderWizard() {
                   className="min-h-[90px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   value={form.observations}
                   onChange={(event) => set("observations", event.target.value)}
-                  placeholder="Observaciones administrativas..."
+                  placeholder="Presiona Enter para separar las observaciones en líneas."
                 />
               </div>
             </div>

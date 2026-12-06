@@ -131,7 +131,7 @@ export function HallazgoEditPanel({
           </div>
           <div><MaterialCodePicker value={materialCodes} onChange={setMaterialCodes} /></div>
           <label className="block text-sm font-medium">Observaciones
-            <textarea className="mt-1 w-full rounded-md border bg-background px-3 py-2" rows={2} value={observations} onChange={(e) => setObservations(e.target.value)} />
+            <textarea className="mt-1 w-full rounded-md border bg-background px-3 py-2" rows={2} value={observations} onChange={(e) => setObservations(e.target.value)} placeholder="Presiona Enter para separar las observaciones en líneas." />
           </label>
           <div className="flex flex-wrap gap-2">
             <Button type="button" onClick={() => void submit()} disabled={busy}>
